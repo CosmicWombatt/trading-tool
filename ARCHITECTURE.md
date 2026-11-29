@@ -271,7 +271,9 @@ Daily bars, long/flat with weights in [0, 1] per asset, signal computed at close
 | `tt report weekly` | write the weekly report |
 | `tt holdout open H0007` | owner-only, final holdout test |
 
-A daily schedule (cron, launchd or Windows Task Scheduler, depending on OS) runs `tt data update && tt alerts check`.
+The owner's computer is Windows with WSL (Ubuntu); the repo, `uv`, Codex and Claude Code live inside WSL and are used through VS Code (Remote - WSL). Keep the repo on the WSL filesystem (e.g. `~/code/trading-tool`), not under `/mnt/c`, for speed and correct file permissions.
+
+A daily schedule runs `tt data update && tt alerts check`. Because WSL only runs while started, the schedule is a Windows Task Scheduler task that calls `wsl.exe -d Ubuntu -- bash -lc "cd ~/code/trading-tool && uv run tt data update && uv run tt alerts check"`; `tt setup` prints the exact command to register it. The dashboard runs in WSL and opens in the Windows browser at `http://localhost:8501`.
 
 ## 9. Testing strategy
 

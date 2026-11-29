@@ -151,7 +151,6 @@ Each addition starts from a stated question and goes through the same validation
 
 ## 8. Open questions
 
-- Which operating system the owner's computer runs (affects scheduler and setup script).
 - Exact free source for ASX 200 and holder-cohort on-chain metrics (resolved in the Phase 1 spike).
 - Tolerances for cross-source price checks (proposed default 0.5% on daily close).
-- Where Codex runs: on the owner's computer, or in the cloud coding environment (needs the Codex CLI and an OpenAI sign-in there). See SETUP.md.
+- Resolved 2026-11-29: development and running happen locally on Windows, in WSL (Ubuntu) via VS Code; Codex and Claude Code run there.

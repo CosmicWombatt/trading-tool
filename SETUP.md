@@ -4,8 +4,11 @@ Accounts, keys and tools each phase needs. All are free. Keys go in `.env` on th
 
 | Needed for | Item | Where | Notes |
 | --- | --- | --- | --- |
-| All coding | Codex CLI, signed in | Wherever coding sessions run | Claude delegates code to Codex (CLAUDE.md, Delegation) |
-| All phases | `uv` (installs Python and dependencies) | Owner's computer | `tt setup` checks it |
+| All coding | WSL (Ubuntu) and VS Code with the WSL extension | Owner's Windows computer | Repo lives in the WSL home folder, e.g. `~/code/trading-tool` |
+| All coding | Codex CLI, signed in to OpenAI | Inside WSL | Claude delegates code to Codex (CLAUDE.md, Delegation) |
+| All coding | Claude Code | Inside WSL (VS Code extension or CLI) | Overseer session |
+| All phases | `uv` (installs Python and dependencies) | Inside WSL | `tt setup` checks it |
+| Phase 1 | Daily schedule | Windows Task Scheduler | `tt setup` prints the command; calls into WSL |
 | Phase 1 | FRED API key | fred.stlouisfed.org, account settings | `FRED_API_KEY` |
 | Phase 1 | Tiingo API key (optional cross-check for ETFs and indices) | tiingo.com | `TIINGO_API_KEY`; free tier is personal use only |
 | Phase 3 | ntfy app on the phone, subscribed to a private topic | ntfy.sh | `NTFY_TOPIC`; use a long, unguessable name |
