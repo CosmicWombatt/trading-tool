@@ -1,18 +1,19 @@
 # Trading Tool — Architecture
 
-Status: v0.2, 2026-11-29. Read with PRD.md. Phases 1–2 are specified in detail; later phases are outlined and will be refined when reached.
+Status: v0.3, 2026-11-29 (revised after external review of v0.2). Read with PRD.md. Phases 1–3 are specified in detail; later phases are outlined and will be refined when reached.
 
 ## 1. Overview
 
 One Python package (`tt`) with a CLI, run on the owner's computer. Data flows one way:
 
 ```
-free sources → adapters → raw snapshots (immutable) → curated point-in-time store
-            → signals / playbooks → validation engine → results registry
+free sources → adapters → raw files (immutable) → curated snapshots (atomic, point-in-time)
+            → data access (dev | confirm | live)
+            → chartbook + scenarios, signals / playbooks → validation engine → registry
             → dashboard, weekly report, ntfy alerts, MCP server (Claude)
 ```
 
-The validation engine is the only path from a signal to anything the owner sees as evidence.
+Every read of curated data goes through a data-access object that carries a mode. The validation engine is the only path from a method to anything the owner sees as evidence.
 
 ## 2. Stack
 
@@ -21,16 +22,16 @@ The validation engine is the only path from a signal to anything the owner sees 
 | Language | Python 3.12+ |
 | Environment | `uv` with committed `uv.lock` |
 | Dataframes | Polars (pandas only where a library needs it) |
-| Storage | Parquet files + DuckDB (single file `data/tt.duckdb`) |
+| Storage | Parquet snapshots + DuckDB (`data/tt.duckdb` for registry and scenarios) |
 | Statistics | statsmodels, SciPy, arch |
-| Charts | Plotly |
+| Charts | Plotly; drawing layer decided in Phase 1c (§5.4) |
 | Dashboard | Streamlit |
 | Notebooks | marimo |
 | Validation of data frames | pandera |
 | Quality | pytest, hypothesis (property tests), ruff, pyright |
 | CLI | Typer |
 | AI access | MCP Python SDK |
-| Alerts | ntfy over HTTPS (ntfy.sh free tier or self-hosted) |
+| Alerts | ntfy over HTTPS |
 
 No other runtime dependency is added without a note in `docs/decisions/`.
 
@@ -44,123 +45,161 @@ trading-tool/
 ├── README.md                 # owner-facing: the commands
 ├── .claude/agents/           # validation-reviewer subagent
 ├── pyproject.toml, uv.lock
-├── .env.example              # FRED_API_KEY=, NTFY_TOPIC=  (real .env is gitignored)
+├── .env.example
 ├── config/
-│   ├── instruments.yaml      # assets and series, source priority, calendars
-│   ├── settings.yaml         # holdout start, tolerances, cost assumptions
-│   └── hypotheses/           # one YAML per pre-registered hypothesis
+│   ├── instruments.yaml      # assets, series types, sources, calendars, fill instruments
+│   ├── curation.yaml         # lag rules, release exceptions, alignment rules (part of snapshot id)
+│   ├── settings.yaml         # holdout window, tolerances, costs, verdict thresholds
+│   └── families/             # one YAML per hypothesis family
 ├── docs/
-│   ├── codex-brief.md        # brief template for Codex tasks
-│   ├── decisions/            # short ADRs: 0001-storage.md, ...
-│   └── sources.md            # each source: licence, limits, quirks
+│   ├── codex-brief.md
+│   ├── decisions/
+│   └── sources.md            # Phase 1a output: per-series source investigation
 ├── src/tt/
-│   ├── cli.py
-│   ├── config.py
+│   ├── cli.py, config.py
 │   ├── sources/              # one adapter per source
-│   ├── store/                # raw snapshots, curated tables, point-in-time queries
-│   ├── quality/              # data checks, cross-source comparison
-│   ├── calendar.py           # trading calendars, alignment, weekly close
-│   ├── signals/              # base interface + generic indicators
-│   ├── playbooks/            # cowen.py, check.py, severino.py, brandt.py, northstar.py, levels.py
-│   ├── detect/               # swing points, S/R zones, trendlines, patterns
-│   ├── engine/               # backtester, costs, benchmarks
-│   ├── validate/             # splits, bootstrap, permutation, FDR, DSR, PBO, SPA
-│   ├── registry/             # run logging and lookup
-│   ├── report/               # weekly report
-│   ├── dashboard/            # Streamlit app
-│   ├── alerts/               # ntfy
-│   └── mcp/                  # MCP server
+│   ├── store/                # raw files, manifest, curation, snapshots
+│   ├── access/               # DataAccess modes and guards
+│   ├── quality/              # checks, aligned cross-checks
+│   ├── calendar.py           # native bars, comparison frame, release schedules
+│   ├── chartbook/            # chart building, anchors, scenarios, replay
+│   ├── signals/              # interface + generic indicators
+│   ├── playbooks/            # cowen, check, severino, brandt, northstar, donalt, camel
+│   ├── detect/               # swing points, zones, trendlines, patterns
+│   ├── engine/               # simulator, fills, costs, benchmarks
+│   ├── validate/             # claim types, comparators, inference, corrections
+│   ├── registry/
+│   ├── report/, dashboard/, alerts/, mcp/
 ├── notebooks/
-├── tests/                    # mirrors src/tt; plus tests/synthetic/
+├── tests/                    # mirrors src/tt; tests/fixtures/handchecked/, tests/synthetic/
 └── data/                     # gitignored
     ├── raw/
-    ├── curated/
+    ├── curated/snapshots/<snapshot_id>/
+    ├── curated/CURRENT       # name of the live snapshot
     └── tt.duckdb
 ```
 
 ## 4. Data layer (Phase 1)
 
-### 4.1 Instruments config
+### 4.1 Source investigation (Phase 1a)
+
+Before any adapter is built for a core series, `docs/sources.md` records for each candidate: coverage (first date, gaps), unattended access (a scripted request from WSL returns data, not a browser check or login page), storage rights (licence allows local storage for personal use), price type and close time, and a fallback. Candidates to evaluate include Bitstamp, Coinbase, Binance (BTC); Stooq, Tiingo (spot/forex and ETFs), Yahoo Finance, futures continuations (metals); FRED `DEXUSAL` (AUD/USD); Stooq, Yahoo, ASX-listed ETFs (ASX 200); World Bank Pink Sheet (monthly context). Stooq's gold CSV has been reported to return a browser verification page, so it is not assumed to work.
+
+### 4.2 Instruments and series types
 
 ```yaml
-# config/instruments.yaml
+# config/instruments.yaml  (illustrative; filled from Phase 1a results)
 instruments:
-  BTCUSD:
-    kind: crypto
+  BTC:
     calendar: 24x7
-    close_convention: "00:00 UTC"
+    native_bars: { daily: "00:00–24:00 UTC", weekly: "Mon 00:00 UTC – Mon 00:00 UTC" }
     history_start: 2013-01-01
-    sources: [bitstamp, coinbase]      # first = primary, rest = cross-check
-  XAUUSD:
-    kind: metal
-    calendar: fx
-    close_convention: "source daily close"
-    sources: [stooq, worldbank_monthly]
-  XAGUSD: { kind: metal, calendar: fx, sources: [stooq, worldbank_monthly] }
-  AUDUSD: { kind: fx, calendar: fx, sources: [fred:DEXUSAL, stooq] }
-  ASX200: { kind: index, calendar: asx, sources: [stooq, yahoo] }   # confirm in spike
-series:
-  DFII10: { source: fred, vintages: false }   # 10y real yield
-  CPIAUCSL: { source: alfred, vintages: true }
-  # ...
+    series:
+      BTC.spot.bitstamp:   { type: spot, source: bitstamp, price: close, ccy: USD }
+      BTC.spot.coinbase:   { type: spot, source: coinbase, price: close, ccy: USD }
+    cross_check: [[BTC.spot.bitstamp, BTC.spot.coinbase]]
+    fill_series: BTC.spot.coinbase
+  XAU:
+    calendar: metals          # closed weekends and listed holidays
+    native_bars: { daily: "vendor close, recorded as UTC timestamp", weekly: "Friday close" }
+    series:
+      XAU.spot.<vendor>:     { type: spot, units: troy_oz, ccy: USD }
+      XAU.tradable.GLD:      { type: tradable, source: tiingo, close: "16:00 America/New_York" }
+      XAU.monthly.worldbank: { type: monthly_context, price: monthly_average }
+    cross_check: []           # only like-for-like pairs; filled after Phase 1a
+    fill_series: XAU.tradable.GLD
+    fill_fallback: { before: 2004-11-18, series: XAU.spot.<vendor>, flag: synthetic_fill }
 ```
 
-### 4.2 Adapter interface
+Series of different types are never compared, substituted or forward-filled into each other.
+
+### 4.3 Adapter interface
 
 ```python
 class SourceAdapter(Protocol):
     name: str
     def fetch(self, series_id: str, start: date, end: date) -> RawPayload: ...
-    def parse(self, payload: RawPayload) -> pl.DataFrame: ...   # to the curated schema
+    def parse(self, payload: RawPayload) -> pl.DataFrame: ...
 ```
 
-Adapters do no cleaning beyond parsing. Rate limits and retries live in a shared HTTP helper.
+Adapters only fetch and parse. Rate limits, retries and credential redaction live in a shared HTTP helper. A response that is HTML when CSV/JSON was expected is a fetch failure, not data.
 
-### 4.3 Raw snapshots
+### 4.4 Raw files and manifest
 
-`data/raw/{source}/{series_id}/{fetched_at_utc}.{ext}` stored exactly as received, plus a row in `raw_manifest` (source, series_id, fetched_at, sha256, bytes, url). Files are never modified or deleted by code.
+`data/raw/{source}/{series_id}/{fetched_at_utc}.{ext}`, stored as received and never modified. `raw_manifest` row: source, series_id, fetched_at, sha256, bytes, `request_url_redacted` (query parameters such as `api_key`, `token`, `key` replaced with `***`), status. Raw keys are never written anywhere; a test fetches through a mocked FRED endpoint and greps the manifest and logs for the key.
 
-### 4.4 Curated schema
+### 4.5 Curated schema
 
-Table `observations` (Parquet partitioned by series, mirrored as a DuckDB view):
+`bars` (price series):
 
-| Column | Type | Meaning |
-| --- | --- | --- |
-| series_id | str | e.g. `BTCUSD.close`, `CPIAUCSL` |
-| period_date | date | date the value describes |
-| available_at | timestamp UTC | when it was knowable (publication time + lag rule) |
-| value | float64 | |
-| source | str | adapter name |
-| vintage | date, nullable | ALFRED vintage date |
-| quality | str | `ok`, `low`, `imputed`, `cross_check_fail` |
+| Column | Meaning |
+| --- | --- |
+| series_id | e.g. `BTC.spot.coinbase` |
+| timeframe | `1d`, `1w`, `1M` (native) |
+| bar_start, bar_end | UTC timestamps of the bar's interval |
+| label_date | the date a chart shows for the bar (market convention) |
+| open, high, low, close, volume | |
+| available_at | UTC time the completed bar is knowable (bar_end + source delay) |
+| quality | `ok`, `low`, `single_source`, `cross_check_fail` |
 
-Table `bars` for OHLCV price series: instrument, period_date, open, high, low, close, volume, source, available_at.
+`observations` (non-bar series): series_id, period_date, period_end, value, available_at, vintage, quality.
 
-Publication lags without an explicit timestamp are set by rule in config (e.g. CFTC COT: Tuesday data available Friday 15:30 ET).
+`available_at` comes from `config/curation.yaml`: per-source delay for bars (e.g. BTC daily: bar_end + 5 min), release schedules for macro (from ALFRED vintage dates where available), and rules for CFTC (Tuesday positions released Friday 15:30 ET, shifted to the published date when a federal holiday or delay moves it).
 
-### 4.5 Point-in-time access
+### 4.6 Snapshots
 
-```python
-store.as_of(t: datetime, series: list[str]) -> pl.DataFrame
-```
+A refresh builds into `data/curated/_staging/<id>/`, runs quality checks, then publishes by writing the new id to a temp file and renaming it over `data/curated/CURRENT` (atomic on one filesystem). If any step fails, `CURRENT` is unchanged; the dashboard and `tt data status` show the live snapshot's age and mark it stale past `settings.stale_after_hours`.
 
-Returns, for each series and period, the latest value with `available_at <= t`. All signal and engine code reads data only through `as_of` or through a frame already filtered by it.
+`snapshot_id = sha256(canonical JSON of: sorted raw sha256 list, curation.yaml content hash, instruments.yaml content hash, curation code version)`. Changing a lag rule or alignment rule therefore changes the id. Snapshots referenced by any run or scenario are never deleted.
 
-### 4.6 Snapshot id
+### 4.7 Calendars and time alignment
 
-`snapshot_id = sha256(sorted raw_manifest hashes used + curation code version)`, stored with every curated build and every run.
+- **Native bars** follow each market's convention and drive analyst-style charts: BTC daily 00:00–24:00 UTC, BTC weekly Monday 00:00 UTC to Monday 00:00 UTC, metals and ETFs on their exchange or vendor close, ASX on Sydney close.
+- **Comparison frame** for cross-asset work uses one cutoff, Saturday 00:15 UTC. Each series contributes its last bar with `available_at` at or before the cutoff. This includes BTC's Friday daily bar (available 00:05 UTC Saturday) and Friday closes of metals and US ETFs.
+- Missing bars (holidays) are not forward-filled in native data. In the comparison frame the last available value is carried and flagged `carried`.
+- Hand-checked fixtures in `tests/fixtures/handchecked/`: BTC daily and weekly bars over a weekend; a holiday-shortened metals week (e.g. Good Friday); a delayed CPI release (vintage and `available_at`); a CFTC report moved by a federal holiday.
 
-### 4.7 Calendars and alignment
+### 4.8 Quality checks and cross-checks
 
-Daily analysis keeps each instrument's own calendar. Cross-asset analysis uses a weekly frame on the Friday close (last available close at or before Friday 23:59 UTC). Forward-filling across closed markets is allowed only in the cross-asset frame and is flagged.
+`tt data check`: gaps vs calendar, duplicates, non-positive prices, moves above a per-asset threshold, staleness, and aligned cross-checks. A cross-check pair must match series type, price type, currency and units; closes are joined on `bar_end` after converting to UTC. With fewer than `settings.cross_check.min_overlap` (default 250) joined observations the result is `insufficient_overlap` and the series is marked `single_source`. Otherwise the share of observations within `settings.cross_check.close_pct` (default 0.5%) is reported, with exceptions listed. Exit code is non-zero on blocking issues.
 
-### 4.8 Quality checks
+## 5. Chartbook and scenarios
 
-`tt data check` runs: gaps vs calendar, duplicates, non-positive prices, daily moves above a per-asset threshold, staleness, primary vs cross-check close difference above `settings.tolerances.close_pct` (default 0.5%). Output: a table plus exit code (non-zero on blocking issues).
+### 5.1 Charts
 
-## 5. Signals and playbooks
+Native candles (1d, 1w, 1M), log or linear scale, overlays from signals and detectors, drawn anchors, and the data snapshot shown in the corner.
 
-### 5.1 Signal interface
+### 5.2 Scenario record (DuckDB `scenarios`, `scenario_branches`, `anchors`)
+
+| Field | Meaning |
+| --- | --- |
+| scenario_id, created_at, author (`owner`/`ai`) | |
+| instrument, series_id, timeframe | what the chart showed |
+| snapshot_id | data the author was looking at |
+| method | e.g. `donalt.range_reclaim`, `severino.elliott`, `camel.cycle_low` |
+| thesis | free text |
+| anchors | list of {anchor_id, type (`zone`, `level`, `trendline`, `point`, `window`), coordinates as (UTC time, price) pairs or time ranges, label} |
+| branches | primary plus alternates, each: label, invalidation (condition on close/high/low vs a price or anchor, timeframe), targets (price or anchor), expiry (UTC time) |
+| status | `open`, then per branch `invalidated`, `target_hit`, `expired` |
+| promoted_family | family id if promoted |
+
+### 5.3 Resolution and replay
+
+`tt scenarios resolve` evaluates open branches against bars with `bar_start > created_at` from the current snapshot, in `live` mode, and records outcome, resolving bar and snapshot id. Replay loads the scenario's own snapshot, hides bars with `bar_start > created_at`, and reveals one bar per step. Elliott Wave counts and other discretionary calls are scenarios: the platform scores their invalidation and target outcomes against a base rate (§7.3) but does not count waves.
+
+### 5.4 Drawing persistence (Phase 1c spike)
+
+Streamlit's Plotly chart returns selection events, not shapes drawn with Plotly's drawing tools, so drawing persistence is proven first. Options, in order of preference:
+
+1. Streamlit + Plotly, creating anchors from click and box-selection events plus a small edit form.
+2. A minimal Streamlit custom component wrapping Plotly that returns `relayout` shape events.
+3. A custom component wrapping TradingView Lightweight Charts (Apache-2.0) with a simple drawing layer.
+
+The spike's acceptance test is in PRD §7 Phase 1c; the choice is recorded in `docs/decisions/`.
+
+## 6. Signals and playbooks
+
+### 6.1 Signal interface
 
 ```python
 @dataclass(frozen=True)
@@ -168,121 +207,137 @@ class SignalSpec:
     name: str              # "cowen.bmsb"
     version: str           # bump on any logic change
     inputs: list[str]      # series ids
+    timeframe: str         # native timeframe it runs on
     params: dict
-    horizon_days: int      # prediction horizon it claims
-    kind: Literal["score", "state"]   # score in [-1, 1] or discrete state
-    source_note: str       # public source it is based on; "approximation" if so
+    kind: Literal["score", "state", "event", "window"]
+    source_note: str       # public source; "approximation" if so
 
 class Signal(Protocol):
     spec: SignalSpec
-    def compute(self, data: pl.DataFrame) -> pl.DataFrame: ...   # columns: date, value
+    def compute(self, data: pl.DataFrame) -> pl.DataFrame: ...   # columns: available_at, value
 ```
 
-Rule: `compute` output at date t may depend only on rows with `available_at <= t`.
+Output at time t depends only on rows with `available_at <= t`.
 
-### 5.2 Look-ahead test (mandatory per signal)
+### 6.2 Look-ahead test (mandatory per signal)
 
-For random dates t, compute on data truncated at t and compare to the full-history output at t. Any difference fails the test. Implemented once as a parametrised pytest that runs over every registered signal.
+For random times t, compute on data truncated at t and compare to the full-history output at t. Any difference fails. One parametrised pytest runs over every registered signal and detector.
 
-### 5.3 Playbook modules (Phase 3)
+### 6.3 Playbooks
 
-| Module | Contents |
-| --- | --- |
-| `cowen.py` | log regression bands, bull market support band, risk metric (approximation), dominance, cycle position |
-| `check.py` | realised price, MVRV, free approximations of holder cost bases (flagged) |
-| `severino.py` | Bollinger Bands, Ichimoku, log MACD, TD Sequential, monthly-candle states |
-| `brandt.py` | classical patterns via `detect/`, parabolic advance detection, rule-based risk exits |
-| `northstar.py` | gold/silver ratio, metals vs equities ratios, long-cycle tools, Fibonacci levels (as hypothesis) |
-| `levels.py` | DonAlt/Camel-style S/R zones, market structure, dominance rotation |
+Per PRD FR-S3. Modules: `cowen.py`, `check.py`, `severino.py` (indicators; Elliott Wave via scenarios), `brandt.py`, `northstar.py`, `donalt.py` (swing points, zones, structure, range reclaim events), `camel.py` (cycle-length statistics, prospective window generator, confirmation rules). A substitute for an unavailable metric gets its own name (e.g. `check.sth_cost_basis_proxy`).
 
-### 5.4 Detectors (Phase 3)
+### 6.4 Detectors
 
-Swing points (zigzag with ATR threshold), S/R zones (clustered swing prices), trendlines (fitted through swing points with touch tolerance), patterns (rule-based geometric templates). Each detector has a labelled sample in `tests/fixtures/patterns/`; parameters are tuned on it once and frozen in config with a version.
+Swing points (zigzag with ATR threshold), zones (clustered swing prices), trendlines (through swing points with touch tolerance), patterns (rule-based templates). Tuned once on a labelled sample in `tests/fixtures/patterns/`, then frozen with a version.
 
-## 6. Validation engine (Phase 2)
+## 7. Validation engine (Phase 2)
 
-### 6.1 Hypothesis file
+### 7.1 Data access modes
+
+```python
+access = DataAccess(mode="dev" | "confirm" | "live", family=None | FamilyLock)
+```
+
+| Mode | Signals and charts may read | Outcomes (forward labels, fills, returns, scenario resolution) may use | Who |
+| --- | --- | --- | --- |
+| `dev` | data with `available_at < holdout.start` | only bars with `bar_end < holdout.start`; an observation at t with horizon h is usable only if t + h < holdout.start | owner, Codex tests, MCP |
+| `confirm` | data up to `holdout.end` | holdout window, for one locked family, once | owner only, via `tt confirm <family>` |
+| `live` | all data | forward period only (after `holdout.end`, or after a rule's registration for the forward record); never holdout outcomes for unconfirmed families | dashboard, alerts, scenario resolution, MCP |
+
+`holdout.start = 2022-01-01`, `holdout.end = 2025-12-31` in `settings.yaml`; changing either is a decision note and invalidates nothing already confirmed. The guard lives in `access/`, below every caller; engine, registry replay, chartbook replay and MCP all construct a `DataAccess`. Notebooks that read Parquet files directly bypass the guard, which is why notebooks never produce evidence.
+
+Leak-path tests (Phase 2): forward labels near the boundary; walk-forward splits; `tt run replay` of a dev run; registry queries for confirm results of unlocked families; scenario resolution in dev; MCP tool calls.
+
+### 7.2 Hypothesis families
 
 ```yaml
-# config/hypotheses/H0007-cowen-bmsb-btc.yaml
-id: H0007
-signal: cowen.bmsb@1
-asset: BTCUSD
-horizon_days: 182
-claim: "Weekly close above band → higher 26-week forward return than unconditional"
-metric: forward_return_diff
-direction: positive
-strategy: { rule: long_when_state_true, sizing: full }
-benchmarks: [buy_hold, equal_mix_q, trend_10m, random_matched, cash]
+# config/families/F0003-donalt-weekly-range-reclaim.yaml
+id: F0003
+question: "Does a weekly close back inside a broken range predict continuation to the range high?"
+claim_type: event
+instrument: BTC
+timeframe: 1w
+signal: donalt.range_reclaim@1
+variants:                       # every variant to be evaluated, fixed up front
+  - { id: v1, params: { min_range_weeks: 8,  reclaim_closes: 1 } }
+  - { id: v2, params: { min_range_weeks: 12, reclaim_closes: 2 } }
+outcome: { kind: target_before_invalidation, target: range_high, invalidation: reclaim_bar_low, max_bars: 26 }
+comparator: { kind: matched_random_events, match_on: [trend_state, vol_tercile], draws: 2000 }
+minimum_worthwhile_effect: 0.10      # hit-rate difference
+evidence_required: { q_value_max: 0.10, effect_ci_excludes: 0, min_independent_events: 20 }
+inspiration: "Owner observation of 2023 BTC price action"   # disclosed per PRD §8
 registered_at: 2026-12-10
 ```
 
-Editing a registered hypothesis's claim, horizon, metric or signal version creates a new id.
+`tt families lock F0003` stores the file's hash. Editing a locked family is refused; a change is a new family. `tt confirm F0003` requires the lock, asks for typed confirmation, runs every variant on the holdout once, writes results, and marks the question as confirmed. A new family that declares `supersedes: F0003` can only earn `forward` evidence.
 
-### 6.2 Backtester
+### 7.3 Claim types and comparators
 
-Daily bars, long/flat with weights in [0, 1] per asset, signal computed at close t, position taken at close t+1 (configurable to next open). Costs per asset in `settings.yaml` (bps per side), with stress multipliers 2x and 3x. Output: daily positions, returns, trades. Target: under 1 s per run for 15 years of daily data.
+| Claim type | Example | Outcome | Comparator | Main statistic |
+| --- | --- | --- | --- | --- |
+| `event` | breakout, reversal, level reclaim | target before invalidation, or forward return over N bars, after each event | the same outcome after matched random dates (same instrument, trend state, volatility tercile) | difference in hit rate or mean outcome; permutation p-value |
+| `timing_window` | cycle-low window | the confirmed low falls inside the window | equal-width windows placed at random within the same span | capture rate vs baseline; exact or permutation p-value |
+| `state_filter` | price above cost basis, above band | forward return or drawdown over N bars while in state | the complement state and the unconditional distribution | difference in means with stationary-bootstrap CI and Newey-West errors |
+| `strategy` | trade rules with sizing | net returns and drawdown after costs | buy-and-hold of the same fill series; for multi-asset rules, the equal one-third BTC/gold/silver mix rebalanced quarterly | Sharpe and drawdown difference; Deflated Sharpe over the family's trials; SPA when several strategies compete |
+| `scenario_record` | Elliott counts, discretionary calls | target hit vs invalidated per branch | base rate of the same target/invalidation distances from random start points | hit-rate difference; reported only with at least `min_independent_events` |
 
-### 6.3 Validation pipeline
+A verdict is `supported` when the family's pre-registered evidence is met (FDR q-value across all families' primary tests, effect CI excluding zero, point estimate at least the minimum worthwhile effect, and the minimum independent sample); `insufficient_evidence` when the sample is below minimum or the CI spans both zero and the minimum worthwhile effect; otherwise `not_supported`. Thresholds live in `settings.yaml`. Walk-forward with purging and embargo applies to any variant with fitted parameters.
 
-1. Load hypothesis; refuse if any date ≥ `holdout_start` is requested in development mode.
-2. Walk-forward: expanding train window, yearly test blocks; purge `horizon_days` and embargo 5% around boundaries.
-3. Compute metrics (CAGR, vol, max drawdown, Sharpe, Sortino, turnover, time in market, hit rate) for strategy and benchmarks.
-4. Inference: stationary bootstrap CIs (block length by Politis-White), Newey-West t-stats, permutation null (shift signal timing).
-5. Effective sample size = span / horizon (reported).
-6. Write run to registry.
-7. Family-level corrections recomputed over all runs: BH-FDR q-values, Deflated Sharpe, PBO for parameter sweeps, SPA vs benchmarks.
-8. Verdict: `pass` only if FDR q < 0.10, DSR > 0.95, beats every benchmark on the stated metric with CI excluding zero, and survives 2x costs. Thresholds live in `settings.yaml`.
+### 7.4 Simulator and fills
 
-### 6.4 Holdout
+Long/flat, weights in [0, 1]. A decision happens at the signal's `available_at`. The fill is the first close of the instrument's `fill_series` with `bar_end` after the decision time plus `settings.execution_delay` (default 0), i.e. the next native close. Each trade records: decision time, fill series, fill `bar_end`, fill price type, cost charged, and the first return earned (fill close to next close). Costs per fill series (bps per side) with 2x and 3x stress runs. Index or spot fills where no tradable series exists are flagged `synthetic_fill`.
 
-`settings.holdout_start` (default 2022-01-01). The store refuses `as_of` beyond it unless the process was started with `tt holdout open <hypothesis-id>`, which asks for typed confirmation, records the event, and runs that one hypothesis once. The MCP server has no access to this command.
-
-### 6.5 Results registry (DuckDB)
+### 7.5 Registry (DuckDB)
 
 | Table | Key columns |
 | --- | --- |
-| `hypotheses` | id, yaml text, registered_at, status |
-| `runs` | run_id, hypothesis_id, git_commit, snapshot_id, config_hash, started_at, mode (`dev`/`holdout`), initiator (`owner`/`ai`) |
-| `metrics` | run_id, series (strategy/benchmark), metric, value, ci_low, ci_high |
-| `verdicts` | hypothesis_id, run_id, verdict, q_value, dsr, notes |
-| `notes` | id, created_at, author, kind (`interpretation`/`observation`), text, linked hypothesis |
+| `families` | id, yaml, sha256, locked_at, confirmed_at, supersedes |
+| `runs` | attempt_id (ULID), run_key, family_id, variant_id, mode, start, end, git_commit, git_dirty, snapshot_id, config_hash, seed, initiator (`owner`/`codex`/`ai`), status (`ok`/`error`), error, started_at, finished_at |
+| `trials` | family_id, variant_id, first_attempt_id (each distinct variant evaluated counts once) |
+| `metrics` | attempt_id, series, metric, value, ci_low, ci_high |
+| `trades` | attempt_id, decision_at, fill_series, fill_bar_end, price_type, cost_bps, first_return |
+| `verdicts` | family_id, variant_id, stage (`dev`/`confirm`/`forward`), verdict, q_value, effect, ci_low, ci_high, n_independent, attempt_id |
+| `forward_record` | rule (signal@version + params), recorded_at, state, snapshot_id |
+| `scenarios`, `scenario_branches`, `anchors`, `scenario_resolutions` | §5.2 |
+| `holdout_events` | family_id, opened_at, attempt_ids |
 
-`run_id = sha256(git_commit + snapshot_id + config_hash)[:12]`. `tt run replay <run_id>` re-executes and asserts identical metrics.
+`run_key = sha256(canonical JSON of {family_id, family_sha256, variant_id, mode, start, end, git_commit, snapshot_id, config_hash, seed})`. Every attempt is a row, including failures and repeats with the same `run_key`. Runs from a dirty working tree are recorded but cannot produce a verdict. `tt run replay <attempt_id>` re-executes in the same mode and asserts identical metrics.
 
-## 7. Outputs (Phase 3–4)
+## 8. Outputs (Phases 3–5)
 
-- **Dashboard** (`tt dashboard`): pages for Overview (state of monitored signals per asset), Asset (analyst-style charts with overlays), Evidence (scorecards, run details), Intermarket and Macro, Unvalidated (clearly labelled).
-- **Weekly report** (`tt report weekly`): Markdown/HTML in `reports/`.
-- **Alerts** (`tt alerts check`): sends an ntfy message to `NTFY_TOPIC` when a monitored, passed signal changes state; dedupe per signal per day; message links to the dashboard page.
-- **MCP server** (`tt mcp`): tools `get_series`, `describe_regime`, `list_signals`, `register_hypothesis`, `run_backtest` (dev mode only), `list_results`, `get_run`, `render_chart`, `add_note`.
+- **Dashboard** (`tt dashboard`): Chartbook (draw, save, replay), Overview (supported rules' current state, open scenarios, data freshness), Evidence (scorecards by claim and stage), Intermarket and Macro, Unvalidated (labelled).
+- **Weekly report** (`tt report weekly`).
+- **Alerts** (`tt alerts check`): live mode; ntfy message when a locked, supported rule changes state; one per rule per day.
+- **MCP server** (`tt mcp`): `get_series`, `list_signals`, `describe_regime`, `run_dev`, `list_results`, `get_run`, `render_chart`, `save_scenario`, `list_scenarios`. No confirm-mode tool.
 
-## 8. Operation on the owner's computer
+## 9. Operation on the owner's computer
 
 | Command | Does |
 | --- | --- |
-| `tt setup` | checks Python/uv, creates `.env` from template, creates folders |
-| `tt data update` | fetch new data, rebuild curated store, run checks |
-| `tt data check` | quality report |
-| `tt test run H0007` | run one hypothesis in dev mode |
-| `tt test all` | run all registered hypotheses |
-| `tt dashboard` | open the dashboard in the browser |
-| `tt alerts check` | evaluate monitored signals, send ntfy if needed |
+| `tt setup` | checks Python/uv, creates `.env` from template, folders, prints the Task Scheduler command |
+| `tt data update` | fetch, build, check, publish snapshot atomically |
+| `tt data status` | live snapshot id, age, stale flag, last failure |
+| `tt data check` | quality and cross-check report |
+| `tt dashboard` | open the dashboard |
+| `tt scenarios resolve` | resolve open scenarios against new bars |
+| `tt dev run F0003` | run a family in dev mode |
+| `tt families lock F0003` | freeze a family before confirmation |
+| `tt confirm F0003` | owner-only, one-time holdout confirmation |
+| `tt alerts check` | evaluate live rules, send ntfy if needed |
 | `tt report weekly` | write the weekly report |
-| `tt holdout open H0007` | owner-only, final holdout test |
 
-The owner's computer is Windows with WSL (Ubuntu); the repo, `uv`, Codex and Claude Code live inside WSL and are used through VS Code (Remote - WSL). Keep the repo on the WSL filesystem (e.g. `~/code/trading-tool`), not under `/mnt/c`, for speed and correct file permissions.
+Windows with WSL (Ubuntu): repo, `uv`, Codex and Claude Code live inside WSL (e.g. `~/code/trading-tool`, not under `/mnt/c`). A Windows Task Scheduler task runs `wsl.exe -d Ubuntu -- bash -lc "cd ~/code/trading-tool && uv run tt data update && uv run tt scenarios resolve && uv run tt alerts check"` daily. The dashboard opens in the Windows browser at `http://localhost:8501`.
 
-A daily schedule runs `tt data update && tt alerts check`. Because WSL only runs while started, the schedule is a Windows Task Scheduler task that calls `wsl.exe -d Ubuntu -- bash -lc "cd ~/code/trading-tool && uv run tt data update && uv run tt alerts check"`; `tt setup` prints the exact command to register it. The dashboard runs in WSL and opens in the Windows browser at `http://localhost:8501`.
+## 10. Testing strategy
 
-## 9. Testing strategy
+- Unit tests per module; property tests for simulator accounting.
+- Hand-checked fixtures for bars, releases and fills (§4.7, §7.4).
+- Synthetic suite per claim type: random signals supported at about the nominal rate; planted effects found.
+- Look-ahead test over every signal and detector; leak-path tests over every data-access caller (§7.1).
+- Golden tests: buy-and-hold per fill series on a frozen fixture.
+- Network mocked in tests; opt-in `live` marker for real sources.
 
-- Unit tests per module; property tests for engine accounting (positions × returns reconcile, costs never negative).
-- Synthetic suite: random walks to check false-positive rates; planted signals to check power.
-- Look-ahead test over every signal.
-- Golden tests: buy-and-hold and benchmark results on a frozen data fixture.
-- Network calls are mocked in tests; one opt-in smoke test hits real sources.
+## 11. Security and secrets
 
-## 10. Security and secrets
-
-`.env` holds `FRED_API_KEY`, `NTFY_TOPIC` (an unguessable topic name), optional others. It is gitignored. Keys are never printed in logs or sent to the MCP client.
+`.env` holds `FRED_API_KEY`, `TIINGO_API_KEY`, `NTFY_TOPIC`. Gitignored. Keys are redacted from stored URLs and logs and never sent to the MCP client (tests in Phase 1b and Phase 5).

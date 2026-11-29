@@ -11,10 +11,11 @@ You are working on a personal market analysis platform for Bitcoin, gold and sil
 ## Things this project needs that you can't work out from the code
 
 - **Tests come first and count as part of the task.** Write or extend the test, see it fail, then write the code. If the brief gives you test cases or expected numbers, implement them as written and don't weaken them to make code pass.
-- **No look-ahead.** Signal and engine code reads data only through `store.as_of` or a frame already filtered by it. Every new signal must pass the shared look-ahead test.
-- **The holdout is locked.** Nothing you write may read data on or after `settings.holdout_start`, and no test, fixture or flag may get around the lock.
+- **No look-ahead.** Signal, detector and engine code uses only rows with `available_at` at or before the decision time. Every new signal or detector must pass the shared look-ahead test.
+- **All data reads go through `DataAccess` with a mode.** Never read curated Parquet directly in package code. Nothing you write may let a dev-mode caller reach holdout outcomes, and no test, fixture or flag may get around the guard.
+- **Series types are never mixed.** Spot, tradable, futures and monthly series stay separate; cross-checks only pair like with like after alignment.
 - **Raw data is immutable.** Never modify or delete anything under `data/raw/`.
-- **Every observation keeps two dates:** `period_date` and `available_at`. Don't drop or merge them.
+- **Every bar keeps its timestamps:** `bar_start`, `bar_end`, `label_date` and `available_at`; observations keep `period_date` and `available_at`. Don't drop or merge them.
 - **Tests never touch the network.** Mock HTTP. Real-source checks are marked `live` and are opt-in.
 - **Determinism.** Same inputs give byte-identical outputs. Seed every random process from config; never use the clock inside computations.
 - **No new dependencies.** If you think one is needed, stop and say why in your report instead of adding it.
