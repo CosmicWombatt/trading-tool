@@ -16,11 +16,11 @@ The owner does not write code. Explain changes in plain language, and keep every
 2. One phase milestone per branch and pull request (a large phase may be split into numbered milestones in the PRD). Do not start the next until its criteria are demonstrated.
 3. Tests come before code. The test is written, seen to fail, then the code is written. For data, engine and validation work, Claude writes the exact test cases into the brief, so the model writing the code never decides what "correct" means.
 4. Free data and open-source software only. No paid API, paid library or cloud service.
-5. Never read the holdout. No code path may access data on or after `settings.holdout_start` except `tt holdout open`, which only the owner runs. No flag, fixture or test may bypass it.
-6. No look-ahead. Signal and engine code reads data only through `store.as_of` (or frames filtered by it). Every signal passes the look-ahead test before merge.
+5. Every read of curated data goes through `DataAccess` with a mode (`dev`, `confirm`, `live`; ARCHITECTURE.md §7.1). Dev never reaches holdout outcomes; confirm runs only through `tt confirm`, which only the owner runs; live never evaluates holdout outcomes for unconfirmed families. No flag, fixture or test may bypass the guard.
+6. No look-ahead. Signal, detector and engine code uses only rows with `available_at` at or before the decision time. Every signal and detector passes the look-ahead test before merge.
 7. Raw data is immutable. Nothing modifies or deletes files under `data/raw/`.
-8. Pre-register before testing. No backtest runs without a hypothesis YAML in `config/hypotheses/`. A registered hypothesis's claim, horizon, metric or signal version is never edited; a change gets a new id.
-9. Every backtest goes through the engine and is logged in the registry. Notebooks never report results as evidence.
+8. Pre-register before testing. No evaluation runs without a family YAML in `config/families/` listing every variant, the claim type, comparator, minimum worthwhile effect and evidence required. A locked family is never edited; a change is a new family.
+9. Every evaluation goes through the engine and is logged in the registry, failures and repeats included. Notebooks never report results as evidence.
 10. No invented numbers. Figures come only from code output or the registry, with the run id.
 11. No secrets in the repository. Keys live in `.env`, are never printed, and never reach the MCP client.
 12. No new dependency without a one-line reason in the pull request and a note in `docs/decisions/`.
@@ -59,18 +59,19 @@ Read only the report file and `git diff`, not Codex's event stream. Send review 
 | Tier | Use for |
 | --- | --- |
 | Sol, Medium (default) | Everything not listed below |
-| Sol, High | Point-in-time store and `as_of`; holdout lock; backtester accounting; statistical tests (bootstrap, FDR, deflated Sharpe, PBO, SPA); pattern detectors; a task that failed review twice on Medium |
+| Sol, High | Snapshots, `available_at` and release rules; `DataAccess` modes and family locks; simulator fills and accounting; comparators and statistical tests; scenario resolution and replay; pattern detectors; a task that failed review twice on Medium |
 | Astra (`gpt-6.2-astra`), High | A bug that spans several parts (data, engine, registry), or a task that failed review twice on Sol High |
 | Claude does it | Fails on Astra; changes of a few lines; docs and PRD edits; hypothesis YAMLs; anything where the brief would cost more than the change |
 
 Don't use Ultra or ask Codex to spawn subagents. The pull request lists the tier each task ran at, and gives a reason for anything above Sol Medium.
 
 **Review.** Every task: read the report and the diff, then run the tests yourself. Codex's report is not evidence that checks passed; these models are known to leave out obstacles that blocked them. Check the diff against `AGENTS.md`: scope, tests written first and not weakened, no new dependencies, no secrets, no network calls in tests. Also spawn the `validation-reviewer` subagent (`.claude/agents/validation-reviewer.md`; Opus, high effort), giving it the brief and the diff, for:
-- the point-in-time store, `as_of`, publication-lag rules and ALFRED vintages
-- the holdout lock and anything that reads dates
-- backtester accounting, execution timing and costs
-- statistical tests and verdict thresholds
-- new signals and playbooks (look-ahead)
+- snapshots, bar timestamps, `available_at`, release rules and ALFRED vintages
+- `DataAccess` modes, family locks and anything that reads dates
+- simulator fills, accounting and costs
+- claim-type comparators, statistical tests and verdict thresholds
+- scenario resolution and replay
+- new signals, detectors and playbooks (look-ahead)
 - the MCP server's tools
 
 Commit only after the review passes.

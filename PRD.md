@@ -1,10 +1,10 @@
 # Trading Tool — Product Requirements
 
-Status: v0.2, approved 2026-11-29. Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
+Status: v0.3, 2026-11-29 (revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
 
 ## 1. Purpose
 
-A personal, local research and monitoring platform for medium-to-long-term (weeks to years) decisions in Bitcoin, gold and silver, extensible to other assets. It reproduces the methods of analysts the owner follows, tests every method statistically against simple benchmarks, and shows only evidence-backed signals on a dashboard, with push alerts for strong signals.
+A personal, local research and monitoring platform for medium-to-long-term (weeks to years) decisions in Bitcoin, gold and silver, extensible to other assets. It lets the owner analyse charts the way the analysts he follows do, records each analysis as a dated, replayable scenario, tests every method against a baseline that fits the claim, and monitors only methods with evidence behind them, with push alerts for strong signals.
 
 The owner does not write code. Codex writes the code from briefs; a Claude session plans, writes the tests' specifications, reviews and owns each pull request (see CLAUDE.md). The owner runs single documented commands and reviews results.
 
@@ -12,145 +12,201 @@ The owner does not write code. Codex writes the code from briefs; a Claude sessi
 
 ### Goals
 
-- G1. Reliable, reproducible daily data for the core assets, macro and intermarket series, from free sources.
-- G2. Encode analyst toolkits ("playbooks") as deterministic, versioned signals.
-- G3. Decide, with honest statistics, which signals have predictive value at medium-to-long horizons.
-- G4. Monitor current readings of validated signals on a local dashboard; push alerts only for strong signals.
-- G5. AI-assisted exploration that cannot bypass validation or fabricate numbers.
+- G1. Reliable, reproducible daily data for the core assets, macro and intermarket series, from free sources whose access and storage rights are verified.
+- G2. A chartbook to work in: analyst-style charts, drawn zones and levels, saved scenarios with invalidation, and replay with future bars hidden.
+- G3. Encode analyst toolkits ("playbooks") as deterministic, versioned signals where they are mechanical, and as scenario workflows where they are discretionary.
+- G4. Decide, with honest statistics and claim-specific baselines, which methods have predictive value, and say "insufficient evidence" when the data cannot tell.
+- G5. Monitor current readings of supported methods locally; push alerts only for strong signals.
+- G6. AI-assisted exploration that cannot bypass validation or fabricate numbers.
 
 ### Non-goals
 
-- Intraday data, order execution, broker integration, leverage or derivatives modelling.
+- Intraday analysis, order execution, broker integration, leverage or derivatives modelling.
 - Tax modelling (base currency USD, no tax drag).
 - Publishing or redistributing data (free licences are personal use only).
 - Remote or cloud hosting (runs on the owner's computer only).
+- Automatic Elliott Wave counting. Wave counts are entered by the owner as scenarios and scored on their outcomes.
 
 ## 3. Constraints
 
 | Constraint | Requirement |
 | --- | --- |
 | Cost | Zero ongoing cost is a fairly hard limit. Free data sources and open-source software only. |
-| Hosting | Owner's computer only. No server, no cloud database. |
-| Operation | Every routine action is one command (see ARCHITECTURE.md, CLI). |
-| Reproducibility | Every result is regenerable from git commit + data snapshot id + config hash. |
+| Hosting | Owner's computer only (Windows + WSL). No server, no cloud database. |
+| Operation | Every routine action is one command (ARCHITECTURE.md §9). |
+| Reproducibility | Every result is regenerable from its run record (ARCHITECTURE.md §7.5). |
 | Base currency | USD. |
 
 ## 4. Scope of data
 
+### 4.1 Series
+
 | Group | Series | History from |
 | --- | --- | --- |
-| Core assets | BTC/USD, gold (XAU/USD), silver (XAG/USD) | BTC 2013-01-01; metals as far back as free sources allow (target 1970s) |
+| Core assets | BTC/USD; gold and silver as separately identified series types (§4.2) | BTC 2013-01-01; metals as far back as free sources allow |
 | Added assets | ASX 200 index, AUD/USD | As far back as free sources allow |
 | Macro (FRED/ALFRED) | 10y nominal and real yields, 2y yield, breakevens, CPI, Fed funds, Fed balance sheet, M2, trade-weighted dollar, VIX, unemployment | Series start |
-| Intermarket | S&P 500, Nasdaq 100, copper, DXY proxy | As available free |
+| Intermarket | S&P 500, Nasdaq 100, copper | As available free |
 | Positioning | CFTC Commitments of Traders: gold, silver, BTC futures | Series start |
-| On-chain (free only) | Market cap, realised cap/price, MVRV, active addresses (Coin Metrics Community or equivalent) | Series start |
+| On-chain (free only) | Market cap, realised cap/price, MVRV, active addresses | Series start |
 
-Holder-cohort metrics (short/long-term holder cost basis, SOPR by cohort) are in scope only if a free source exists; otherwise they are approximated and flagged, or omitted.
+### 4.2 Series types are never mixed
+
+Each asset may have several series types, each with its own id, and they are never compared or substituted without an explicit alignment rule:
+
+| Type | Example | Use |
+| --- | --- | --- |
+| `spot` | XAU/USD daily spot close from a named vendor | Analysis and charts |
+| `benchmark` | An auction or fixing price, where a free licensed source exists | Analysis, cross-check of spot |
+| `tradable` | GLD, IAU, SLV ETF closes; BTC exchange closes | Simulated fills |
+| `futures` | COMEX front-month continuous | Context only unless roll rules are defined |
+| `monthly_context` | World Bank Pink Sheet monthly average | Long-run context; never a daily cross-check |
+
+### 4.3 Source acceptance
+
+A source is used for a core series only after the Phase 1 source investigation records, per series: coverage (first date, gaps), unattended download access (no browser verification or login wall), storage rights for local personal use, and a named fallback. A core series with no verified free source is reported to the owner before Phase 1 continues.
+
+Holder-cohort metrics (short- and long-term holder cost basis, cohort SOPR) are used only if a free source passes §4.3. Otherwise any substitute is a separately named series and its hypotheses are separately named; it is never presented as the original metric.
 
 ## 5. Functional requirements
 
 ### Data (Phase 1)
 
 - FR-D1. One adapter per source; adding a source touches one adapter file plus config.
-- FR-D2. Raw downloads are stored unchanged, never overwritten, with fetch time and SHA-256 hash.
-- FR-D3. Every curated observation carries `period_date` (what it describes) and `available_at` (when it was knowable). Revised macro series use ALFRED vintages.
-- FR-D4. Each core price series has a primary and a cross-check source; disagreement above a configured tolerance is reported.
-- FR-D5. Data quality checks: missing days, duplicates, non-positive prices, jumps above a threshold, stale series.
-- FR-D6. Assets are defined in config (`instruments.yaml`); adding an asset needs no code change when an existing adapter covers it.
-- FR-D7. A data snapshot id identifies the exact curated data used by any run.
+- FR-D2. Raw downloads are stored unchanged, never overwritten, with fetch time, SHA-256 hash and the request URL with credentials redacted.
+- FR-D3. Every observation carries `period_date`, bar start and end timestamps where it is a bar, and `available_at` (when it was knowable). Revised macro series use ALFRED vintages. Release-schedule exceptions (holiday shifts, delayed releases) are honoured.
+- FR-D4. Cross-checks compare only like with like: same series type, price type, currency, units and close timestamp, after alignment. A tolerance is applied only where there are at least 250 comparable observations; otherwise the result is "insufficient overlap" and the series is flagged single-source.
+- FR-D5. Data quality checks: missing bars vs calendar, duplicates, non-positive prices, jumps above a threshold, stale series.
+- FR-D6. Assets and series are defined in config; adding an asset needs no code change when an existing adapter covers it.
+- FR-D7. Curated data is published as an atomic snapshot. A failed refresh leaves the last good snapshot in use and shows it as stale with its age.
+- FR-D8. The snapshot id covers raw inputs, curation settings (lag rules, calendars, alignment rules) and curation code version.
 
-### Signals and playbooks (Phases 2–3)
+### Chartbook and scenarios (Phase 1 spike, Phase 3)
 
-- FR-S1. Every signal implements one interface (ARCHITECTURE.md §5) and declares inputs, parameters, horizon and version.
-- FR-S2. Signals must pass an automated look-ahead test (truncation test).
-- FR-S3. Playbooks group signals by analyst: Cowen, Check, Severino, Brandt, NorthstarCharts, DonAlt/Camel Finance. Each signal documents the public source it is based on. Proprietary formulas are approximated and labelled as approximations.
-- FR-S4. Pattern and level detectors (swing points, support/resistance zones, trendlines, classical patterns) have tolerances tuned once on a labelled sample, then frozen before testing.
+- FR-C1. Analyst-style charts: native candles (daily, weekly, monthly) per market convention, log scale, indicator overlays, detected levels and patterns.
+- FR-C2. The owner can draw and edit zones, horizontal levels, trendlines, points and time windows on a chart, and save them.
+- FR-C3. A scenario record stores: instrument, native timeframe, data snapshot id, chart anchors (type and time/price coordinates), thesis, one primary and any alternate scenarios, each with invalidation condition, target(s) and expiry, author (owner or AI), created time, and status.
+- FR-C4. Scenarios resolve automatically from data after their creation time (invalidated, target hit, expired), and the resolution is recorded with the snapshot used.
+- FR-C5. Replay: open any saved scenario at its original snapshot with bars after creation hidden, then step forward bar by bar.
+- FR-C6. A scenario can be promoted into a hypothesis family; a set of scenarios of one kind can be scored as a forward record.
+
+### Signals and playbooks (Phases 3–4)
+
+- FR-S1. Every mechanical signal implements one interface (ARCHITECTURE.md §6) and declares inputs, parameters, native timeframe, horizon and version.
+- FR-S2. Signals pass an automated look-ahead test.
+- FR-S3. Playbooks, each signal documenting its public source; proprietary formulas are approximated and labelled:
+
+| Playbook | Mechanical signals | Discretionary workflow (scenarios) |
+| --- | --- | --- |
+| Cowen | log regression bands, bull market support band, risk metric (approximation), dominance, cycle position | — |
+| Check | realised price, MVRV; cohort cost bases only per §4.3 | — |
+| Severino | Bollinger Bands, Ichimoku, log MACD, TD Sequential, monthly-candle states | Elliott Wave counts: primary and alternate counts, each with invalidation level and targets |
+| Brandt | classical pattern detection, parabolic advance detection, rule-based exits | Pattern calls with invalidation |
+| NorthstarCharts | gold/silver and metals/equities ratios, Fibonacci levels | Long-cycle pattern calls |
+| DonAlt | swing points, support/resistance zones, market structure | Level reclaim/loss calls with invalidation |
+| Camel Finance | cycle-length statistics from past confirmed lows | Prospective cycle-low windows with confirmation rules (e.g. swing low inside window plus a defined confirmation such as a close back above a moving average within N bars) |
+
+- FR-S4. Detectors (swing points, zones, trendlines, patterns) are tuned once on a labelled sample, then frozen and versioned.
 
 ### Validation (Phase 2)
 
-- FR-V1. Hypotheses are pre-registered as YAML (signal, asset, horizon, direction, metric) before any test runs.
-- FR-V2. A locked holdout (default: 2022-01-01 onward) cannot be read by development runs. Opening it requires an explicit owner command, is logged, and is final per hypothesis.
-- FR-V3. Walk-forward evaluation with expanding windows and purged/embargoed splits for overlapping horizons.
-- FR-V4. Statistics: stationary block bootstrap CIs, Newey-West errors, permutation tests, effective sample size.
-- FR-V5. Multiple-testing control across all logged runs: Benjamini-Hochberg FDR, Deflated Sharpe Ratio, Probability of Backtest Overfitting (CSCV), White's Reality Check or Hansen SPA.
-- FR-V6. Benchmarks (default, owner had no preference): buy-and-hold of each asset; equal one-third BTC/gold/silver rebalanced quarterly; 10-month moving-average trend rule; random entries with matched exposure; cash at T-bill rate.
-- FR-V7. Simulation realism: signal at close, trade at next bar; costs per asset, stress-tested at 2–3x.
-- FR-V8. Every run, pass or fail, is written to the results registry.
-- FR-V9. Each playbook gets a scorecard: per-tool verdict, horizons, and full-playbook comparison with benchmarks.
+- FR-V1. Data access has three modes with distinct rules (ARCHITECTURE.md §7.1): `dev`, `confirm`, `live`.
+- FR-V2. The holdout is a fixed, bounded window: 2022-01-01 to 2025-12-31. Data after it is the forward period.
+- FR-V3. Hypotheses are registered as families: one research question, all its variants, the claim type, primary comparator, metric, minimum worthwhile effect, evidence required and minimum sample. A family is locked (hashed) before any holdout result is revealed; confirmation runs every variant once, together, and is final. A question already confirmed cannot use the holdout again; new variants of it can earn only forward evidence.
+- FR-V4. Development runs cannot reach holdout outcomes through forward labels, replay, the registry, notebooks using the project API, or MCP. Tests prove each path.
+- FR-V5. Gates depend on the claim type (ARCHITECTURE.md §7.3): event, timing window, state filter, or strategy. Strategy claims are judged on comparable net returns or drawdown; other claims against their own baseline.
+- FR-V6. Every run is logged, including failures and repeats. Each distinct variant evaluated counts as a trial for multiple-testing corrections.
+- FR-V7. Verdicts are `supported`, `not_supported` or `insufficient_evidence`, with the stage that produced them (`dev`, `confirm`, `forward`).
+- FR-V8. Simulations record the simulated instrument, decision time, fill time and price type, and the first return earned. Costs are applied per trade and stress-tested at 2–3x.
+- FR-V9. Each playbook gets a scorecard of verdicts by claim and stage.
 
-### Monitoring, alerts and reporting (Phase 3)
+### Monitoring, alerts and reporting (Phases 3–4)
 
-- FR-M1. Local Streamlit dashboard: current state of validated signals per asset, evidence link for each, regime view, intermarket view, analyst-style charts (log scale, weekly/monthly candles, bands, levels, patterns).
-- FR-M2. Signals that have not passed validation may be shown only in a separate, clearly labelled "unvalidated" view.
-- FR-M3. Weekly report (HTML or Markdown) summarising changes.
-- FR-M4. ntfy push alerts only for strong signals: a validated signal changes state and its historical evidence passed all gates. Max one alert per signal per day; quiet otherwise.
+- FR-M1. Local dashboard: chartbook, current state of supported methods per asset with evidence links, open scenarios, regime and intermarket views, data freshness.
+- FR-M2. Methods without a `supported` verdict appear only in a clearly labelled "unvalidated" view.
+- FR-M3. Weekly report summarising changes and scenario resolutions.
+- FR-M4. ntfy push alerts only for strong signals: a frozen, supported rule changes state in live mode. At most one alert per rule per day.
+- FR-M5. Live mode logs every monitored rule's state with a timestamp from registration onward, building a forward record.
 
-### AI assistant (Phase 4)
+### AI assistant (Phase 5)
 
-- FR-A1. MCP server exposing read and test tools to Claude; no tool can open the holdout or write curated data.
+- FR-A1. MCP server with read, dev-mode test and scenario tools; no tool can use confirm mode or write curated data.
 - FR-A2. Every number the assistant reports comes from a logged tool call.
-- FR-A3. AI-initiated tests are logged and count toward multiple-testing corrections.
-- FR-A4. Interpretive notes (chart reading in an analyst's style) are stored labelled as interpretation.
+- FR-A3. AI-initiated runs are logged and counted as trials.
+- FR-A4. AI chart readings are saved as scenarios with author `ai` and scored like any other.
 
 ## 6. Non-functional requirements
 
 - NFR-1. Full daily data refresh completes in under 5 minutes on a normal laptop.
 - NFR-2. Tests are written before the code they test. Lint, type and test checks run locally before every commit and merge; GitHub Actions run only by hand.
-- NFR-3. No secrets in git. API keys live in a local `.env`.
+- NFR-3. No secrets in git, logs, manifests or MCP output. API keys live in a local `.env`.
 - NFR-4. Works offline for analysis once data is fetched.
-- NFR-5. Plain open formats only (Parquet, DuckDB, YAML, Markdown).
+- NFR-5. Plain open formats only (Parquet, DuckDB, YAML, Markdown, JSON).
 
 ## 7. Phases and acceptance criteria
 
-Each phase is one milestone (one branch and pull request) unless split into numbered milestones here, e.g. 1a, 1b.
+Each milestone below is one branch and pull request.
 
-### Phase 1 — Data foundation
+### Phase 1 — Data foundation and chartbook spike
 
-Starts with a one-day data spike that confirms each free source works as expected; findings update §4 before the full build.
+**1a. Source investigation.** Done when:
 
-Done when:
+- [ ] `docs/sources.md` records, for every core series (BTC, gold, silver, ASX 200, AUD/USD) and each macro group: candidate sources, coverage, unattended access result, storage rights, chosen primary, fallback, and series type.
+- [ ] Each core series has a verified primary, or the gap is reported to the owner with options.
 
-- [ ] `tt data update` fetches all Phase 1 series and `tt data check` reports no blocking issues.
-- [ ] Running `tt data rebuild` twice from the same raw snapshot produces byte-identical curated data.
-- [ ] BTC, gold, silver primary vs cross-check closes agree within tolerance on ≥ 99% of overlapping days, with the exceptions listed.
-- [ ] A point-in-time query for a revised macro series returns the vintage value, verified by a test.
-- [ ] A notebook shows log-scale price charts for all five assets and key macro series.
+**1b. Data store.** Done when:
+
+- [ ] `tt data update` fetches all Phase 1 series and publishes a snapshot atomically; a forced failure mid-refresh leaves the previous snapshot in use and marked stale.
+- [ ] `tt data rebuild` twice from the same raw inputs and curation settings gives byte-identical output and the same snapshot id; changing a lag rule changes the snapshot id.
+- [ ] For each core series with a like-for-like cross-check and at least 250 comparable observations, aligned closes agree within tolerance on at least 99% of them, with exceptions listed; others are reported as single-source.
+- [ ] Hand-checked fixtures pass: BTC daily and weekly bars over a weekend; a holiday-shortened metals week; a delayed CPI release (ALFRED vintage and `available_at`); a CFTC report shifted by a federal holiday.
+- [ ] No stored URL or log contains an API key (test).
+
+**1c. Chartbook spike.** Done when:
+
+- [ ] On one instrument, the owner can draw a zone and a level, save a scenario with invalidation, close the app, reopen it, and replay it with later bars hidden.
+- [ ] A one-page note in `docs/decisions/` records the charting approach chosen and why.
 
 ### Phase 2 — Validation engine
 
 Done when:
 
-- [ ] Engine reproduces buy-and-hold returns exactly for each asset.
-- [ ] On synthetic random-walk data, random signals are judged significant at about the nominal rate (e.g. ~5% at α = 0.05) and the FDR procedure controls false discoveries.
-- [ ] A planted signal with known edge on synthetic data is detected.
-- [ ] Holdout access from a development run raises an error; unlocking is logged.
-- [ ] Results registry records commit, data snapshot id and config hash for every run; any run can be re-executed to the same result.
-- [ ] Results for the five benchmarks are reproduced and reported.
+- [ ] Data access modes enforce §5 FR-V1 to FR-V4, with a test for each leak path: forward labels crossing into the holdout, replay, registry reads, project-API notebook access and MCP.
+- [ ] Engine reproduces buy-and-hold returns exactly for each tradable series, including fill timestamps.
+- [ ] On synthetic data, random signals are judged supported at about the nominal rate per claim type, and a planted effect is found.
+- [ ] Each claim type's comparator is implemented with a hand-checked example.
+- [ ] Every run, failed or repeated, is in the registry and replays to the same result.
 
-### Phase 3 — Playbooks, research round, monitoring
+### Phase 3 — Three end-to-end examples
 
-Done when:
+Each example produces a saved chart setup, a reproducible replay, and a verdict against its own comparator, through dev and (owner's choice) confirm:
 
-- [ ] All playbook signals implemented, each with a look-ahead test and source note.
-- [ ] 20–40 pre-registered hypotheses tested; each has a recorded verdict.
-- [ ] Owner has reviewed the scorecards and chosen signals to monitor.
-- [ ] Dashboard and weekly report run locally; ntfy alerts fire in a test.
+- [ ] Weekly range reclaim (DonAlt style, BTC), an event claim.
+- [ ] Cycle-low window (Camel Finance style), a timing-window claim.
+- [ ] BTC cost-basis filter (Check style), a state-filter claim, using the actual metric if it passed §4.3, otherwise a separately named substitute.
+- [ ] Minimal dashboard shows the three, their scenarios and verdicts; the owner confirms the workflow fits how he wants to analyse before Phase 4.
 
-### Phase 4 — AI assistant and alerts
+### Phase 4 — Remaining playbooks, monitoring and alerts
 
-Done when:
+- [ ] Remaining playbook signals and scenario workflows implemented, each with tests.
+- [ ] Hypothesis families registered for the owner's chosen questions; scorecards produced.
+- [ ] Full dashboard, weekly report and ntfy alerts working in live mode; forward record logging.
 
-- [ ] MCP server works from Claude desktop or Claude Code on the owner's computer.
-- [ ] A scripted test shows the holdout cannot be opened through MCP.
-- [ ] Assistant answers in a sample session cite run ids for every figure.
+### Phase 5 — AI assistant
 
-### Phase 5 — Extensions
+- [ ] MCP server works from Claude Code in WSL or the Claude desktop app.
+- [ ] Tests show MCP cannot use confirm mode or reach holdout outcomes.
+- [ ] Assistant answers in a sample session cite run ids; its chart readings are saved as scenarios.
 
-Each addition starts from a stated question and goes through the same validation. Candidates: more assets, cross-asset position sizing, regime models.
+### Phase 6 — Extensions
 
-## 8. Open questions
+Each addition starts from a stated question and goes through the same validation.
 
-- Exact free source for ASX 200 and holder-cohort on-chain metrics (resolved in the Phase 1 spike).
-- Tolerances for cross-source price checks (proposed default 0.5% on daily close).
+## 8. Open questions and known limits
+
+- Holdout trade-off: reserving 2022–2025 leaves BTC development data for 2013–2021, about two cycles. Long-horizon confirmations will often end `insufficient_evidence`; the forward record is the cleanest evidence over time.
+- The owner has seen 2022–2025 markets. The holdout guards against automated tuning, not against hypotheses inspired by memory of that period; families note when an idea came from recent observation.
+- Free daily metals spot sources are thin; Phase 1a may find only tradable ETF series qualify, in which case spot analysis may use ETF-derived series, labelled.
+- Camel Finance and Severino workflows are specified from the review and public material; the owner to confirm they match how he reads them.
+- Cross-check tolerance default 0.5% on aligned closes.
 - Resolved 2026-11-29: development and running happen locally on Windows, in WSL (Ubuntu) via VS Code; Codex and Claude Code run there.
