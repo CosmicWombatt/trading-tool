@@ -3,7 +3,7 @@
 from calendar import monthrange
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from itertools import groupby
 from operator import itemgetter
 
@@ -201,6 +201,11 @@ def _fred_observations(
             if estimated and early_lag_days is not None:
                 release_date = min(seen, end + timedelta(days=early_lag_days))
             available_at = fred_available_at(series.id, release_date, releases)
+            # ALFRED dates some rows before their own period ends (VIXCLS holiday rows carry the
+            # previous Friday's vintage); nothing is knowable before the period is over.
+            period_over = datetime.combine(end + timedelta(days=1), time(), releases.timezone)
+            if available_at < period_over:
+                available_at, estimated = period_over.astimezone(UTC), True
             rows.append((field, period, end, vintage, value, available_at, estimated))
 
     notes: dict[str, object] = {

@@ -496,3 +496,35 @@ def test_unsupported_observation_source_raises(config: Config) -> None:
     series = replace(config.observations[CPI], source="unknown")
     with pytest.raises(ValueError, match="unknown"):
         curate_observations(series, config, [_fred_raw(("2005-07-07", "2005-07-08", "4.00"))])
+
+
+def test_fred_value_is_never_available_before_its_period_ends(config: Config) -> None:
+    # Live ALFRED VIXCLS: Monday-holiday rows carry the previous Friday's vintage date.
+    daily = _fred_raw(
+        ("2022-07-01", "2022-07-01", "26.7"),
+        ("2022-07-04", "2022-07-01", "27.53"),
+        ("2022-07-04", "2022-07-06", "27.60"),
+    )
+    result = curate_observations(config.observations[DGS10], config, [daily])
+    assert result.notes == {"first_vintage": "2022-07-01", "early_lag_days": 0}
+    assert _vintages(_period(result.frame, "2022-07-01")) == [
+        (date(2022, 7, 1), 26.7, _utc("2022-07-02", "04:00"), False),
+    ]
+    assert _vintages(_period(result.frame, "2022-07-04")) == [
+        (date(2022, 7, 1), 27.53, _utc("2022-07-05", "04:00"), True),
+        (date(2022, 7, 6), 27.60, _utc("2022-07-07", "04:00"), False),
+    ]
+
+    # Winter: the floor is 00:00 EST, 05:00 UTC (live VIXCLS 2023-01-16, vintage 2023-01-13).
+    winter = _fred_raw(("2023-01-13", "2023-01-13", "18.35"), ("2023-01-16", "2023-01-13", "19.0"))
+    result = curate_observations(config.observations[DGS10], config, [winter])
+    assert _vintages(_period(result.frame, "2023-01-16")) == [
+        (date(2023, 1, 13), 19.0, _utc("2023-01-17", "05:00"), True),
+    ]
+
+    # Pre-vintage path; live ALFRED UNRATE has an August 1961 vintage dated 1961-08-29.
+    monthly = _fred_raw(("1961-08-01", "1961-08-29", "6.9"), ("1961-09-01", "1961-10-05", "6.7"))
+    result = curate_observations(config.observations["US.macro.UNRATE"], config, [monthly])
+    assert _vintages(_period(result.frame, "1961-08-01")) == [
+        (date(1961, 8, 29), 6.9, _utc("1961-09-01", "04:00"), True),
+    ]
