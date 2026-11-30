@@ -1,12 +1,16 @@
-"""Curate native bars from parsed daily candles."""
+"""Curate native bars and observation vintages from parsed payloads."""
 
+from calendar import monthrange
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
+from itertools import groupby
+from operator import itemgetter
 
 import polars as pl
 
-from tt.config import Instrument, NativeBars, Series
+from tt.calendar import cftc_available_at, fred_available_at
+from tt.config import Config, Instrument, NativeBars, ObservationSeries, Releases, Series
 from tt.sources.base import DAILY_BARS_SCHEMA
 
 BARS_SCHEMA = pl.Schema(
@@ -25,6 +29,25 @@ BARS_SCHEMA = pl.Schema(
         "quality": pl.Utf8,
     }
 )
+
+OBSERVATIONS_SCHEMA = pl.Schema(
+    {
+        "series_id": pl.Utf8,
+        "field": pl.Utf8,
+        "period_date": pl.Date,
+        "period_end": pl.Date,
+        "vintage": pl.Date,
+        "value": pl.Float64,
+        "available_at": pl.Datetime("us", "UTC"),
+        "estimated": pl.Boolean,
+        "quality": pl.Utf8,
+    }
+)
+
+_PRICE_TYPES = frozenset({"spot", "tradable", "benchmark", "futures"})
+
+# Field, period date, period end, vintage, value, availability, estimated.
+type _Observation = tuple[str, date, date, date, float | None, datetime, bool]
 
 
 @dataclass(frozen=True)
@@ -127,3 +150,136 @@ def curate_bars(
                 )
             )
     return pl.concat(bars) if bars else pl.DataFrame(schema=BARS_SCHEMA)
+
+
+@dataclass(frozen=True)
+class CuratedObservations:
+    frame: pl.DataFrame
+    notes: dict[str, object]
+
+
+def _period_end(period: date, frequency: str) -> date:
+    if frequency == "monthly":
+        return period.replace(day=monthrange(period.year, period.month)[1])
+    return period
+
+
+def _fred_observations(
+    series: ObservationSeries, releases: Releases, raw: Sequence[ParsedRaw]
+) -> tuple[list[_Observation], dict[str, object]]:
+    by_period: dict[tuple[str, date], dict[date, float | None]] = {}
+    for payload in raw:
+        for period, field, value, vintage in payload.bars.iter_rows():
+            by_period.setdefault((field, period), {})[vintage] = value
+    if not by_period:
+        return [], {}
+
+    first_seen = {key: min(vintages) for key, vintages in by_period.items()}
+    first_vintage = min(first_seen.values())
+    period_ends = {period: _period_end(period, series.frequency) for _, period in by_period}
+    early_lag_days = max(
+        (
+            (seen - period_ends[period]).days
+            for (field, period), seen in first_seen.items()
+            if period >= first_vintage
+            and (seen - first_vintage).days <= releases.fred_early_window_days
+            and by_period[field, period][seen] is not None
+        ),
+        default=None,
+    )
+
+    rows: list[_Observation] = []
+    for (field, period), vintages in by_period.items():
+        end = period_ends[period]
+        seen = first_seen[field, period]
+        for value, repeats in groupby(sorted(vintages.items()), key=itemgetter(1)):
+            vintage, _ = next(repeats)
+            estimated = vintage == seen and period < first_vintage
+            release_date = vintage
+            if estimated and early_lag_days is not None:
+                release_date = min(seen, end + timedelta(days=early_lag_days))
+            available_at = fred_available_at(series.id, release_date, releases)
+            rows.append((field, period, end, vintage, value, available_at, estimated))
+
+    return rows, {"first_vintage": first_vintage.isoformat(), "early_lag_days": early_lag_days}
+
+
+def _cftc_observations(
+    series: ObservationSeries, config: Config, releases: Releases, raw: Sequence[ParsedRaw]
+) -> tuple[list[_Observation], dict[str, object]]:
+    dataset = series.dataset
+    if dataset is None:
+        raise ValueError("CFTC series requires a dataset")
+
+    histories: dict[tuple[str, date], list[tuple[datetime, float]]] = {}
+    release_times: dict[date, tuple[datetime, bool]] = {}
+    for payload in raw:
+        fetched_at = payload.fetched_at.astimezone(UTC)
+        # The parser orders rows by position date and includes numeric columns outside our map.
+        for period, report in groupby(payload.bars.iter_rows(), key=itemgetter(0)):
+            fields = {field: value for _, field, value, _ in report}
+            if period not in release_times:
+                release_times[period] = cftc_available_at(period, dataset, config)
+            for field, column in series.fields.items():
+                if column in fields:
+                    histories.setdefault((field, period), []).append((fetched_at, fields[column]))
+
+    rows: list[_Observation] = []
+    for (field, period), history in histories.items():
+        end = _period_end(period, series.frequency)
+        release_at, release_estimated = release_times[period]
+        release_vintage = release_at.astimezone(releases.timezone).date()
+        _, first_value = history[0]
+        vintages = {release_vintage: (first_value, release_at, release_estimated)}
+        corrections = {
+            max(fetched_at.date(), release_vintage + timedelta(days=1)): (fetched_at, value)
+            for fetched_at, value in history[1:]
+        }
+        for vintage, (fetched_at, value) in corrections.items():
+            vintages[vintage] = (
+                value,
+                max(release_at, fetched_at),
+                release_estimated and release_at >= fetched_at,
+            )
+        for value, repeats in groupby(sorted(vintages.items()), key=lambda item: item[1][0]):
+            vintage, (_, available_at, estimated) = next(repeats)
+            rows.append((field, period, end, vintage, value, available_at, estimated))
+
+    notes: dict[str, object] = {}
+    missing = [
+        (period, field)
+        for period in release_times
+        for field in series.fields
+        if (field, period) not in histories
+    ]
+    if missing:
+        notes["missing_fields"] = [[period.isoformat(), field] for period, field in sorted(missing)]
+    return rows, notes
+
+
+def curate_observations(
+    series: ObservationSeries, config: Config, raw: Sequence[ParsedRaw]
+) -> CuratedObservations:
+    """Build the point-in-time vintages for one observation series."""
+    if series.source not in ("fred", "cftc"):
+        raise ValueError(f"Unsupported observation source: {series.source!r}")
+    if not raw:
+        return CuratedObservations(pl.DataFrame(schema=OBSERVATIONS_SCHEMA), {})
+
+    releases = config.curation.releases
+    if releases is None:
+        raise ValueError("Observation releases are not configured")
+    for payload in raw:
+        if payload.fetched_at.utcoffset() is None:
+            raise ValueError(f"{payload.name}: fetched_at must be timezone-aware")
+    ordered = sorted(raw, key=lambda payload: (payload.fetched_at.astimezone(UTC), payload.name))
+    if series.source == "fred":
+        rows, notes = _fred_observations(series, releases, ordered)
+    else:
+        rows, notes = _cftc_observations(series, config, releases, ordered)
+
+    quality = "single_source" if series.type in _PRICE_TYPES else "ok"
+    frame = pl.DataFrame(
+        [(series.id, *row, quality) for row in rows], schema=OBSERVATIONS_SCHEMA, orient="row"
+    ).sort("series_id", "field", "period_date", "vintage")
+    return CuratedObservations(frame, notes)
