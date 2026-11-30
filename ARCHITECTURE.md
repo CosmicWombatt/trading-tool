@@ -149,9 +149,27 @@ The manifest is the `raw_manifest` table in `data/tt.duckdb`. Only successful pa
 
 Curated bars are completed bars only: a bar whose `bar_end` is after the fetch time of the payload it came from is dropped. Weekly and monthly bars are built from the series' own daily bars once their period has ended, which is known only when a daily bar with `bar_end` at or after the period end exists; the aggregate's `available_at` is that daily bar's `available_at` (normally the period's last day, so `bar_end` + delay, but later when the last day is missing). An aggregate missing a bar for any date the calendar expects (every date in the period that is not a holiday) has quality `low`. A later fetch that changes an existing bar is treated as a correction, not a new vintage: the bar keeps its original `available_at`. This is safe for the exchange sources used now, which do not revise past candles; a source that does must use the `observations` vintage model instead. Weekly bars are labelled with their first day, monthly bars with the first of the month. When several raw files cover the same bar or observation, the one with the latest `fetched_at` wins.
 
-`observations` (non-bar series): series_id, period_date, period_end, value, available_at, vintage, quality.
+`observations` (non-bar series, configured under `observations:` in `instruments.yaml`), one row per vintage:
 
-`available_at` comes from `config/curation.yaml`: per-source delay for bars (e.g. BTC daily: bar_end + 5 min), release schedules for macro (from ALFRED vintage dates where available), and rules for CFTC (Tuesday positions released Friday 15:30 ET, shifted to the published date when a federal holiday or delay moves it).
+| Column | Meaning |
+| --- | --- |
+| series_id | e.g. `US.macro.CPIAUCSL`, `XAU.positioning.cftc` |
+| field | `value` for FRED series; the curated field name for CFTC (e.g. `managed_money_long`) |
+| period_date | the date the source gives the observation (FRED `date`; CFTC position date) |
+| period_end | last day the period covers: `period_date` for daily and weekly series, the month's last day for monthly |
+| vintage | date this value became current: the ALFRED vintage date (FRED), the release date (CFTC first values) or the fetch date (CFTC corrections) |
+| value | Float64; null means the source withdrew the value in this vintage (FRED `.`) |
+| available_at | UTC time the vintage is knowable |
+| estimated | true when `available_at` is an estimate or a conservative bound rather than a recorded release |
+| quality | `ok`, or `single_source` for price-type series (`spot`, `tradable`, `benchmark`, `futures`) with no cross-check |
+
+Vintages are built per (series_id, field, period_date) by ordering every row from every raw file by its vintage and dropping a row whose value equals the previous row's value (null equals null). A point-in-time reader takes the latest vintage with `available_at` at or before its decision time.
+
+`available_at` comes from `config/curation.yaml` (`releases`), with times local to `America/New_York` converted to UTC:
+
+- **Bars:** per-source delay (e.g. BTC daily: bar_end + 5 min).
+- **FRED/ALFRED:** each row's ALFRED `realtime_start` is its vintage. FRED reports a realtime start no earlier than the requested window's start, so a row repeated from an earlier window collapses into its first vintage. `available_at` = vintage date at the series' configured release time, or 00:00 on the next day when no time is configured. An observation is *pre-vintage* when its `period_date` is before the series' first vintage date (the earliest `realtime_start` across all its rows). The first vintage row of a pre-vintage observation gets `available_at = min(first seen date, period_end + L days)` at the release time, `estimated = true`, where L is the longest `first seen − period_end` (days) among observations that are not pre-vintage and were first seen within `early_window_days` of the first vintage date (if there are none, L is not used and `available_at` is the first seen date). Later vintages of the same observation use their own vintage date. L per series is written to `quality.json`.
+- **CFTC:** the first value of a report is available at `time` on the `business_days_after`-th day after the position date that is a weekday and not in the configured holiday calendar. An `exact` override replaces that date; a `not_before` override or dataset backfill raises it to at least that date and sets `estimated`. A position date after the calendar's `through` date fails the build. A value that changes in a later fetch is a new vintage with `vintage` = that payload's fetch date and `available_at` = the later of the release time and the payload's `fetched_at`. Values differing only in a later fetch are corrections the source made; the first value seen keeps its release time even if the source had corrected it before our first fetch.
 
 ### 4.6 Snapshots
 
