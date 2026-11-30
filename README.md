@@ -7,10 +7,13 @@ Personal research and monitoring platform for medium-to-long-term decisions in B
 - Accounts and keys: [SETUP.md](SETUP.md)
 - How AI sessions work on it: [CLAUDE.md](CLAUDE.md), [AGENTS.md](AGENTS.md)
 
-Status: specification approved; Phase 1 (data foundation) not started. The commands below will work once Phase 1 is built.
+Status: Phase 1b.1 built (BTC data store). Run commands from the repo folder with `uv run` in front, e.g. `uv run tt data update`.
 
 | Command | Does |
 | --- | --- |
-| `tt setup` | first-time setup check |
-| `tt data update` | fetch and rebuild data, then check it |
-| `tt dashboard` | open the dashboard |
+| `tt data update` | download new data and publish a fresh snapshot |
+| `tt data status` | show the live snapshot, its age and whether it is stale |
+| `tt data check` | show the quality and cross-check report |
+| `tt data rebuild` | rebuild the snapshot from downloaded files, without the internet |
+
+Planned: `tt setup` (first-time setup check) and `tt dashboard` (open the dashboard).
