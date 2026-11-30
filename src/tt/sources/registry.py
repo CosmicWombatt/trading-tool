@@ -7,12 +7,15 @@ from typing import Protocol, cast
 
 import polars as pl
 
+from tt.config import Secrets
 from tt.sources.base import SourceAdapter
 from tt.sources.http import HttpClient
 
 
 class _AdapterClass(Protocol):
-    def __call__(self, client: HttpClient, now: Callable[[], datetime], /) -> SourceAdapter: ...
+    def __call__(
+        self, client: HttpClient, now: Callable[[], datetime], /, *, secrets: Secrets | None = None
+    ) -> SourceAdapter: ...
 
     @staticmethod
     def parse(content: bytes) -> pl.DataFrame: ...
@@ -40,8 +43,10 @@ def _load_adapter_module(source: str) -> _AdapterModule:
     return cast(_AdapterModule, module)
 
 
-def get_adapter(source: str, client: HttpClient, now: Callable[[], datetime]) -> SourceAdapter:
-    return _load_adapter_module(source).ADAPTER(client, now)
+def get_adapter(
+    source: str, client: HttpClient, now: Callable[[], datetime], secrets: Secrets | None = None
+) -> SourceAdapter:
+    return _load_adapter_module(source).ADAPTER(client, now, secrets=secrets)
 
 
 def get_parser(source: str) -> Callable[[bytes], pl.DataFrame]:

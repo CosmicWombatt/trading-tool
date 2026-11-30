@@ -15,10 +15,9 @@ releases:
   timezone: America/New_York
   fred:
     # available_at = ALFRED vintage date at this time. Series not listed: end of the vintage
-    # date (00:00 the next day), because FRED does not record the time of day.
-    times:
-      US.macro.CPIAUCSL: "08:30"   # BLS release time
-      US.macro.UNRATE: "08:30"     # BLS release time
+    # date (00:00 the next day), because FRED does not record the time of day. None listed:
+    # BLS release times before the 1990s are not verified, and a day matters little here.
+    times: {}
     # Rows dated before a series' first vintage: available_at = min(first seen,
     # period_end + the longest lag seen among observations first released in this many days
     # after the first vintage), flagged estimated (PRD §8).
@@ -32,9 +31,9 @@ releases:
     business_days_after: 3
     # Releases that did not follow the rule. Exact: published on that date at `time`.
     # not_before: the exact dates are unknown; available_at is at least this date, flagged estimated.
-    # Source: cftc.gov COT Historical Special Announcements; press releases 7864-19, 9147-25.
+    # Source: cftc.gov COT Historical Special Announcements; press releases 6745-13, 7864-19, 9147-25.
     overrides:
-      - { positions: [2013-10-01, 2013-11-26], not_before: 2013-12-31, note: "2013 shutdown; catch-up dates not found" }
+      - { positions: [2013-10-01, 2013-10-29], not_before: 2013-11-08, note: "2013 shutdown; press release 6745-13: normal schedule by the 2013-11-08 release" }
       - { positions: [2018-12-24, 2019-03-19], not_before: 2019-03-29, note: "2018-19 shutdown; normal schedule by 2019-03-29" }
       - { positions: [2023-01-31, 2023-01-31], exact: 2023-02-24, note: "ION incident" }
       - { positions: [2023-02-07, 2023-02-07], exact: 2023-03-03, note: "ION incident" }
@@ -60,3 +59,5 @@ releases:
     # 2010-05-07; live publication began by December 2009 (special announcements, 2010-05-07).
     backfills:
       72hh-3qpy: { positions_before: 2010-01-01, not_before: 2010-05-07 }
+      # Traders in Financial Futures history back to 2006 was published 2010-12-03; first live date not found.
+      gpe5-46if: { positions_before: 2010-12-01, not_before: 2010-12-03 }

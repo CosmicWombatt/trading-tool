@@ -1,6 +1,6 @@
 # Trading Tool — Product Requirements
 
-Status: v0.3.1, 2026-11-30 (Phase 1b split into milestones; v0.3 revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
+Status: v0.3.2, 2026-11-30 (Phase 1b.2 timing rules in §8; Phase 1b split into milestones; v0.3 revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
 
 ## 1. Purpose
 
@@ -232,6 +232,12 @@ Each addition starts from a stated question and goes through the same validation
 - Phase 1a (2026-11-30, `docs/sources.md`): no free daily source for gold, silver or the ASX 200 passes §4.3. Resolved by the owner 2026-11-30, knowingly accepting the terms risk for personal use: gold and silver spot from Dukascopy (scripted, throttled; manual export of the same Dukascopy data if scripted access is blocked); GLD, SLV and IAU tradable closes and COMEX futures context from Yahoo; ASX 200 from Yahoo `^AXJO`. History and daily updates for one series come from the same vendor. Joining two vendors into one series is a splice: it gets its own series id and a recorded alignment rule.
 - Camel Finance and Severino workflows are specified from the review and public material; the owner to confirm they match how he reads them.
 - Cross-check tolerance default 0.5% on aligned closes.
-- Phase 1b split into milestones 1b.1–1b.3 (owner, 2026-11-30). Before a FRED series' first ALFRED vintage, `available_at` defaults to the longest release lag seen in that series' early vintages, flagged as estimated (to confirm in 1b.2). Gold and silver daily bar boundaries and the Coin Metrics licence are decided in 1b.3.
+- Phase 1b split into milestones 1b.1–1b.3 (owner, 2026-11-30). Gold and silver daily bar boundaries and the Coin Metrics licence are decided in 1b.3.
+- Macro and positioning timing (1b.2, 2026-11-30; rules in ARCHITECTURE.md §4.5):
+  - FRED `available_at` is the end of the ALFRED vintage date in New York. Release times of day can be configured per series, but none are: BLS release times before the 1990s are not verified, and a few hours matter little at these horizons. Daily market series (yields, VIX, indices) therefore lag their market close by about a day; that is the cost of using recorded vintages.
+  - Rows dated before a series' first ALFRED vintage get the longest lag seen in the first year of vintages, capped at the date the row first appeared, and are flagged estimated. FRED requests are limited to 2,000 vintages each, so backfills run in windows; daily updates re-read the last 90 days (for monthly series, everything from 1 January six years back, which covers BLS's five-year seasonal revision) and miss revisions older than that.
+  - CFTC reports are available at 15:30 ET on the third federal business day after the position date. This matches every documented holiday shift and the 2026 schedule, and is never early under the twice-weekly schedule CFTC plans from late 2026. The 2023 ION incident and the 2025 shutdown use CFTC's published dates; the 2013 and 2018–19 shutdowns use the dates CFTC said the backlog would clear, flagged estimated. Disaggregated history before 2010 counts as available from 2010-05-07, and financial-futures history before December 2010 from 2010-12-03, when each had been backfilled.
+  - Only the disaggregated (gold, silver) and financial-futures (BTC) reports are fetched, from 2006 and 2018. The legacy report (gold from 1986) is not used: its pre-1992 schedule was irregular and undocumented.
+  - The FRED S&P 500, Nasdaq 100 and AUD/USD series have no cross-check and are reported single-source.
 - BTC cross-check window (owner, 2026-11-30): the first real run (snapshot `be08c789…`) found Bitstamp and Coinbase closes within 0.5% on 92.99% of 4,151 days. The misses are 2015–2017, when the exchanges genuinely traded apart (2017: 61% within). From 2018 the share is 99.69%. The cross-check therefore runs from 2018-01-01 (`curation.yaml` `cross_check.start`); earlier BTC days are single-source.
 - Resolved 2026-11-29: development and running happen locally on Windows, in WSL (Ubuntu) via VS Code; Codex and Claude Code run there.

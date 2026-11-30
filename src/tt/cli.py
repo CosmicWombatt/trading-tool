@@ -19,7 +19,8 @@ from tt.paths import find_repo_root
 from tt.sources.http import HttpClient, redact_error
 from tt.store import snapshot
 
-app = typer.Typer()
+# Tracebacks must never print local variables: they can hold revealed credentials.
+app = typer.Typer(pretty_exceptions_show_locals=False)
 data = typer.Typer(help="Fetch, build, check and inspect curated data.")
 app.add_typer(data, name="data")
 

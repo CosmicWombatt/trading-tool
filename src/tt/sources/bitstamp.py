@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime, time
 
 import polars as pl
 
-from tt.config import Series
+from tt.config import Secrets, Series
 from tt.sources.base import (
     SECONDS_PER_DAY,
     DailyBar,
@@ -25,7 +25,9 @@ MIN_INTERVAL_S = {"www.bitstamp.net": 1.0}
 class BitstampAdapter:
     name = "bitstamp"
 
-    def __init__(self, client: HttpClient, now: Callable[[], datetime]) -> None:
+    def __init__(
+        self, client: HttpClient, now: Callable[[], datetime], *, secrets: Secrets | None = None
+    ) -> None:
         self._client = client
         self._now = now
 

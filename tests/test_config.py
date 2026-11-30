@@ -44,7 +44,7 @@ def test_load_real_config() -> None:
     assert config.settings.holdout_start == date(2022, 1, 1)
     assert config.settings.holdout_end == date(2025, 12, 31)
     assert config.settings.stale_after_hours == 36
-    assert config.calendars == {"24x7": frozenset()}
+    assert config.calendars["24x7"] == frozenset()
 
 
 @pytest.mark.parametrize("series_id", ["BTC.tradable.bitstamp", "XAU.spot.bitstamp"])
@@ -180,3 +180,165 @@ def test_secret_can_be_unset(
     if dotenv is not None:
         (tmp_path / ".env").write_text(dotenv, encoding="utf-8")
     assert load_secrets(tmp_path).fred_api_key is None
+
+
+def test_load_real_observations_and_releases() -> None:
+    config = load_config(REPO_ROOT)
+    assert len(config.observations) == 19
+    gold = config.observations["XAU.positioning.cftc"]
+    silver = config.observations["XAG.positioning.cftc"]
+    assert gold.fields == silver.fields
+    assert len(gold.fields) == 14
+    assert (gold.id, gold.instrument, gold.type, gold.source) == (
+        "XAU.positioning.cftc",
+        "XAU",
+        "positioning",
+        "cftc",
+    )
+    assert (gold.symbol, gold.frequency, gold.units, gold.dataset) == (
+        "088691",
+        "weekly",
+        "contracts",
+        "72hh-3qpy",
+    )
+    cpi = config.observations["US.macro.CPIAUCSL"]
+    assert cpi.symbol == "CPIAUCSL"
+    assert cpi.fields == {}
+    assert cpi.dataset is None
+    assert config.calendar_from["us_federal"] == date(2000, 1, 1)
+    assert config.calendar_from["24x7"] is None
+    assert config.calendar_through["us_federal"] == date(2031, 12, 31)
+    assert config.calendar_through["24x7"] is None
+    assert date(2021, 6, 18) in config.calendars["us_federal"]
+    assert config.curation.releases is not None
+    assert config.curation.releases.fred_times == {}
+    assert len(config.curation.releases.cftc.overrides) == 22
+
+
+def test_load_without_observations_or_releases(config_root: Path) -> None:
+    for filename, section in (("instruments.yaml", "observations"), ("curation.yaml", "releases")):
+        path = config_root / "config" / filename
+        path.write_text(
+            path.read_text(encoding="utf-8").split(f"\n{section}:")[0], encoding="utf-8"
+        )
+    config = load_config(config_root)
+    assert config.observations == {}
+    assert config.curation.releases is None
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "key"),
+    [
+        ("AUDUSD.spot.fred:", "AUDUSD.cash.fred:", "observations.AUDUSD.cash.fred.type"),
+        ("AUDUSD.spot.fred:", "AUDUSD.spot:", "observations.AUDUSD.spot"),
+        ("    dataset: 72hh-3qpy", "    # dataset: 72hh-3qpy", "XAU.positioning.cftc.dataset"),
+        (
+            "source: fred, symbol: DEXUSAL",
+            "source: fred, fields: {}, symbol: DEXUSAL",
+            "AUDUSD.spot.fred.fields",
+        ),
+        ("AUDUSD.spot.fred:", f"{BITSTAMP}:", f"observations.{BITSTAMP}"),
+        ("frequency: daily", "frequency: hourly", "AUDUSD.spot.fred.frequency"),
+        (
+            "source: fred, symbol: DEXUSAL",
+            "source: fred, dataset: null, symbol: DEXUSAL",
+            "AUDUSD.spot.fred.dataset",
+        ),
+        ("    fields: *disaggregated", "    fields: {}", "XAG.positioning.cftc.fields"),
+    ],
+    ids=[
+        "unknown-type",
+        "malformed-id",
+        "cftc-without-dataset",
+        "fred-with-fields",
+        "duplicate-id",
+        "unknown-frequency",
+        "fred-with-dataset",
+        "empty-cftc-fields",
+    ],
+)
+def test_invalid_observation_config(config_root: Path, old: str, new: str, key: str) -> None:
+    replace_config(config_root, "instruments.yaml", old, new)
+    with pytest.raises(ConfigError) as error:
+        load_config(config_root)
+    assert "instruments.yaml" in str(error.value)
+    assert key in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "key"),
+    [
+        ("timezone: America/New_York", "timezone: unknown", "releases.timezone"),
+        ("times: {}", 'times: {US.macro.UNKNOWN: "08:30"}', "releases.fred.times.US.macro.UNKNOWN"),
+        (
+            "times: {}",
+            'times: {XAU.positioning.cftc: "08:30"}',
+            "releases.fred.times.XAU.positioning.cftc",
+        ),
+        (
+            "exact: 2023-02-24",
+            "exact: 2023-02-24, not_before: 2023-02-25",
+            "releases.cftc.overrides[2]",
+        ),
+        ("exact: 2023-02-24", "exact: 2023-01-24", "releases.cftc.overrides[2].exact"),
+        ("exact: 2023-02-24", "exact: 2023-01-31", "releases.cftc.overrides[2].exact"),
+        (
+            "[2023-01-31, 2023-01-31]",
+            "[2023-02-01, 2023-01-31]",
+            "releases.cftc.overrides[2].positions",
+        ),
+        ("[2023-01-31, 2023-01-31]", "[2023-01-31, 2023-02-07]", "releases.cftc.overrides"),
+        ("calendar: us_federal", "calendar: unknown", "releases.cftc.calendar"),
+        ("72hh-3qpy:", "72hh-3qp:", "releases.cftc.backfills.72hh-3qp"),
+        ("early_window_days: 365", "early_window_days: 0", "releases.fred.early_window_days"),
+        ("business_days_after: 3", "business_days_after: 0", "releases.cftc.business_days_after"),
+        (
+            "times: {}",
+            'times: {US.macro.CPIAUCSL: "8:30"}',
+            "releases.fred.times.US.macro.CPIAUCSL",
+        ),
+        ('"15:30"', '"24:00"', "releases.cftc.time"),
+    ],
+    ids=[
+        "timezone",
+        "unknown-fred-id",
+        "non-fred-id",
+        "both-override-dates",
+        "early-exact-override",
+        "same-day-exact-override",
+        "reversed-range",
+        "overlap",
+        "calendar",
+        "unknown-backfill-dataset",
+        "early-window",
+        "business-days",
+        "fred-time",
+        "cftc-time",
+    ],
+)
+def test_invalid_release_config(config_root: Path, old: str, new: str, key: str) -> None:
+    replace_config(config_root, "curation.yaml", old, new)
+    with pytest.raises(ConfigError) as error:
+        load_config(config_root)
+    assert "curation.yaml" in str(error.value)
+    assert key in str(error.value)
+
+
+@pytest.mark.parametrize("bound", ["from", "through"])
+def test_cftc_calendar_requires_both_bounds(config_root: Path, bound: str) -> None:
+    replace_config(config_root, "calendars/us_federal.yaml", f"\n{bound}:", f"\n# {bound}:")
+    with pytest.raises(ConfigError, match=rf"curation\.yaml.*releases\.cftc\.calendar.*{bound}"):
+        load_config(config_root)
+
+
+def test_calendar_coverage_cannot_be_reversed(config_root: Path) -> None:
+    replace_config(config_root, "calendars/us_federal.yaml", "from: 2000-01-01", "from: 2032-01-01")
+    with pytest.raises(ConfigError, match=r"us_federal\.yaml.*from.*through"):
+        load_config(config_root)
+
+
+def test_observations_require_releases(config_root: Path) -> None:
+    path = config_root / "config" / "curation.yaml"
+    path.write_text(path.read_text(encoding="utf-8").split("\nreleases:")[0], encoding="utf-8")
+    with pytest.raises(ConfigError, match=r"curation\.yaml.*releases"):
+        load_config(config_root)

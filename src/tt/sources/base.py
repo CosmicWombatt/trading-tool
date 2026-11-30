@@ -1,4 +1,4 @@
-"""The source adapter contract and shared daily candle parsing."""
+"""The source adapter contract and shared parsing helpers."""
 
 import json
 import math
@@ -9,7 +9,7 @@ from typing import Protocol
 
 import polars as pl
 
-from tt.config import Series
+from tt.config import ObservationSeries, Series
 
 SECONDS_PER_DAY = 86_400
 DAILY_BARS_SCHEMA = pl.Schema(
@@ -20,6 +20,14 @@ DAILY_BARS_SCHEMA = pl.Schema(
         "low": pl.Float64,
         "close": pl.Float64,
         "volume": pl.Float64,
+    }
+)
+OBSERVATIONS_RAW_SCHEMA = pl.Schema(
+    {
+        "period_date": pl.Date,
+        "field": pl.Utf8,
+        "value": pl.Float64,
+        "realtime_start": pl.Date,
     }
 )
 
@@ -41,7 +49,9 @@ class ParseError(ValueError):
 class SourceAdapter(Protocol):
     name: str
 
-    def fetch(self, series: Series, start: date, end: date) -> list[RawPayload]: ...
+    def fetch(
+        self, series: Series | ObservationSeries, start: date | None, end: date
+    ) -> list[RawPayload]: ...
 
     def parse(self, content: bytes) -> pl.DataFrame: ...
 

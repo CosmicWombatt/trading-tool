@@ -144,7 +144,12 @@ def test_build_and_publish(roots: tuple[Path, Path]) -> None:
             }
         )
     assert inputs["raw"] == expected_raw
-    config_files = ("instruments.yaml", "curation.yaml", "calendars/24x7.yaml")
+    config_files = (
+        "instruments.yaml",
+        "curation.yaml",
+        "calendars/24x7.yaml",
+        "calendars/us_federal.yaml",
+    )
     assert inputs["config_hashes"] == {
         name: content_hash(repo_root / "config" / name) for name in config_files
     }
