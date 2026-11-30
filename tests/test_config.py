@@ -342,3 +342,17 @@ def test_observations_require_releases(config_root: Path) -> None:
     path.write_text(path.read_text(encoding="utf-8").split("\nreleases:")[0], encoding="utf-8")
     with pytest.raises(ConfigError, match=r"curation\.yaml.*releases"):
         load_config(config_root)
+
+
+@pytest.mark.parametrize("kind", ["undecodable", "directory"])
+def test_unreadable_env_counts_as_no_key(
+    tmp_path: Path, kind: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    env = tmp_path / ".env"
+    if kind == "undecodable":
+        env.write_bytes(b"FRED_API_KEY=\xff\xfe0123\n")
+    else:
+        env.mkdir()
+    assert load_secrets(tmp_path).fred_api_key is None
+    assert "could not read .env" in caplog.text
+    assert "0123" not in caplog.text

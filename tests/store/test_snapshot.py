@@ -10,9 +10,10 @@ import duckdb
 import polars as pl
 import pytest
 
+from tt.access import DataAccess
 from tt.config import content_hash
 from tt.store import snapshot
-from tt.store.curate import BARS_SCHEMA, curate_bars
+from tt.store.curate import BARS_SCHEMA, OBSERVATIONS_SCHEMA, curate_bars
 from tt.store.manifest import Manifest
 from tt.store.raw import RawFile, RawStore
 
@@ -118,9 +119,12 @@ def test_build_and_publish(roots: tuple[Path, Path]) -> None:
     assert result.path == curated / "snapshots" / result.snapshot_id
     assert {file.name for file in result.path.iterdir()} == {
         "bars.parquet",
+        "observations.parquet",
         "quality.json",
         "inputs.json",
     }
+    observations = DataAccess(mode="live", data_root=data_root).observations()
+    assert observations.schema == OBSERVATIONS_SCHEMA and observations.is_empty()
     bars = pl.read_parquet(result.path / "bars.parquet")
     assert bars.schema == BARS_SCHEMA
     assert bars.filter(pl.col("timeframe") == "1d").group_by("series_id").len().sort(
@@ -155,6 +159,7 @@ def test_build_and_publish(roots: tuple[Path, Path]) -> None:
     }
     assert inputs["code_version"] == snapshot.code_version()
     quality = json.loads((result.path / "quality.json").read_bytes())
+    assert quality["observations"] == {}
     assert quality["cross_checks"][0]["n_overlap"] == 14
     assert len(quality["issues"]) == len(result.report.issues)
     for name, document in (("inputs.json", inputs), ("quality.json", quality)):
@@ -202,6 +207,37 @@ def test_build_requires_raw_files(roots: tuple[Path, Path]) -> None:
     repo_root, data_root = roots
     with pytest.raises(snapshot.BuildError, match="raw files"):
         snapshot.build_snapshot(repo_root, data_root.with_name("empty"))
+
+
+def test_observation_only_inputs_are_hashed_and_published(roots: tuple[Path, Path]) -> None:
+    repo_root, data_root = roots
+    data_root = data_root.with_name("observation-only")
+    store = RawStore(data_root)
+    source, series_id = "cftc", "XAU.positioning.cftc"
+    content = (REPO_ROOT / "tests/fixtures/handchecked/cftc_gold_2021-06.json").read_bytes()
+    first_raw = store.write(source, series_id, FETCHED_AT, content, "json")
+    first = _refresh((repo_root, data_root))
+    access = DataAccess(mode="live", data_root=data_root)
+    assert access.bars().is_empty()
+    assert access.observations(series_id=series_id).height == 70
+
+    inputs = json.loads((first.path / "inputs.json").read_bytes())
+    expected_hash = hashlib.sha256(content).hexdigest()
+    assert inputs["raw"] == [
+        {
+            "source": source,
+            "series_id": series_id,
+            "file": first_raw.path.relative_to(data_root).as_posix(),
+            "sha256": expected_hash,
+        }
+    ]
+    assert first.snapshot_id == snapshot.compute_snapshot_id(
+        [(source, series_id, first_raw.path.name, expected_hash)],
+        inputs["config_hashes"],
+        inputs["code_version"],
+    )
+    store.write(source, series_id, NEXT_FETCH, content, "json")
+    assert _refresh((repo_root, data_root)).snapshot_id != first.snapshot_id
 
 
 def test_rebuild_rejects_different_bytes(roots: tuple[Path, Path]) -> None:

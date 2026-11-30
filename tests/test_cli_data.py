@@ -8,6 +8,7 @@ import pytest
 from typer.testing import CliRunner, Result
 
 from tt import cli
+from tt.config import load_config
 from tt.sources.http import HttpClient
 from tt.store import snapshot
 from tt.store.manifest import Manifest
@@ -18,6 +19,8 @@ BITSTAMP = "BTC.spot.bitstamp"
 COINBASE = "BTC.spot.coinbase"
 NOW = datetime(2026, 11, 30, 12, tzinfo=UTC)
 MARCH_1 = date(2024, 3, 1)
+FRED_HOST = "api.stlouisfed.org"
+CFTC_HOST = "publicreporting.cftc.gov"
 
 
 @pytest.fixture
@@ -33,6 +36,13 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def recorded_response(request: httpx.Request) -> httpx.Response:
     params = request.url.params
+    if request.url.host == FRED_HOST:
+        if request.url.path.endswith("/vintagedates"):
+            return httpx.Response(200, json={"count": 1, "vintage_dates": ["1972-07-21"]})
+        assert request.url.path.endswith("/observations")
+        return httpx.Response(200, json={"count": 0, "observations": []})
+    if request.url.host == CFTC_HOST:
+        return httpx.Response(200, json=[])
     if request.url.host == "www.bitstamp.net":
         start = datetime.fromtimestamp(int(params["start"]), UTC).date()
         days = int(params["limit"])
@@ -58,6 +68,7 @@ def invoke(command: str) -> Result:
 @pytest.fixture
 def mock_http(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
     requests: list[httpx.Request] = []
+    monkeypatch.setenv("FRED_API_KEY", "test-fred-key")
 
     def respond(request: httpx.Request) -> httpx.Response:
         requests.append(request)
@@ -83,8 +94,13 @@ def test_update(repo: Path, mock_http: list[httpx.Request]) -> None:
     assert "api_key" not in result.output
     assert "insufficient_overlap, 14 aligned closes" in result.stdout
     rows = Manifest(data_root / "tt.duckdb").rows()
-    assert len(rows) == len(mock_http)
-    assert {(row.series_id, row.status) for row in rows} == {(BITSTAMP, "ok"), (COINBASE, "ok")}
+    assert len(rows) == sum(not request.url.path.endswith("/vintagedates") for request in mock_http)
+    observations = load_config(repo).observations
+    assert {(row.series_id, row.status) for row in rows} == {
+        (BITSTAMP, "ok"),
+        (COINBASE, "ok"),
+        *((series_id, "ok") for series_id in observations),
+    }
     from tt.access import DataAccess
 
     access = DataAccess(mode="live", data_root=data_root)
@@ -95,6 +111,8 @@ def test_update(repo: Path, mock_http: list[httpx.Request]) -> None:
 
 
 def test_update_with_one_source_failing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FRED_API_KEY", "test-fred-key")
+
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.host == "api.exchange.coinbase.com":
             return httpx.Response(500)

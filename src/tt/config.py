@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -575,6 +576,11 @@ def _dotenv_value(path: Path, key: str) -> str | None:
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as error:
+        # Only the error type: the message could quote bytes of the file. A missing key
+        # then fails just the FRED series, so BTC still updates.
+        logging.getLogger(__name__).warning("could not read .env (%s)", type(error).__name__)
         return None
 
     value = None

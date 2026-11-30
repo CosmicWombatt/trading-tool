@@ -1,6 +1,7 @@
-"""Validate curated bars and cross-check aligned daily closes."""
+"""Validate curated data and cross-check aligned daily closes."""
 
 from bisect import bisect_left
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Literal
@@ -8,7 +9,7 @@ from typing import Literal
 import polars as pl
 
 from tt.config import Config, Curation
-from tt.store.curate import BARS_SCHEMA
+from tt.store.curate import BARS_SCHEMA, OBSERVATIONS_SCHEMA
 
 type Severity = Literal["blocking", "warning"]
 type CrossCheckStatus = Literal["ok", "fail", "insufficient_overlap"]
@@ -16,6 +17,7 @@ type BarException = tuple[datetime, float, float, float]
 type SeriesClose = tuple[str, datetime]
 
 BAR_KEY = ["series_id", "timeframe", "bar_start"]
+OBSERVATION_KEY = ["series_id", "field", "period_date", "vintage"]
 QUALITY_ORDER = ("ok", "single_source", "low", "cross_check_fail")
 
 
@@ -45,6 +47,64 @@ class QualityReport:
     issues: list[Issue]
     cross_checks: list[CrossCheck]
     bars: pl.DataFrame
+
+
+def run_observation_checks(
+    observations: pl.DataFrame, notes: Mapping[str, Mapping[str, object]]
+) -> list[Issue]:
+    if observations.schema != OBSERVATIONS_SCHEMA:
+        return [
+            Issue(
+                "schema",
+                "blocking",
+                None,
+                None,
+                None,
+                f"Unexpected observations schema: {observations.schema}",
+            )
+        ]
+
+    keys = observations.select(OBSERVATION_KEY)
+    issues = [
+        Issue(
+            "duplicate",
+            "blocking",
+            series_id,
+            None,
+            None,
+            f"Duplicate observation key for {field}, period {period}, vintage {vintage}",
+        )
+        for series_id, field, period, vintage in keys.filter(keys.is_duplicated())
+        .unique(maintain_order=True)
+        .iter_rows()
+    ]
+    for series_id, series_notes in sorted(notes.items()):
+        missing = series_notes.get("missing_fields")
+        if isinstance(missing, list) and missing:
+            issues.append(
+                Issue(
+                    "missing_field",
+                    "warning",
+                    series_id,
+                    None,
+                    None,
+                    f"{len(missing)} missing period/field entries",
+                )
+            )
+
+    early = observations.filter(pl.col("available_at").dt.date() < pl.col("period_end"))
+    issues.extend(
+        Issue(
+            "available_before_period_end",
+            "warning",
+            series_id,
+            None,
+            None,
+            f"{field}, period {period}, vintage {vintage} available before period end",
+        )
+        for series_id, field, period, vintage in early.select(OBSERVATION_KEY).iter_rows()
+    )
+    return issues
 
 
 def _bar_issues(bars: pl.DataFrame, as_of: datetime) -> list[Issue]:
