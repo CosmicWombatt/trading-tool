@@ -147,7 +147,7 @@ The manifest is the `raw_manifest` table in `data/tt.duckdb`. Only successful pa
 | available_at | UTC time the completed bar is knowable (bar_end + source delay) |
 | quality | `ok`, `low`, `single_source`, `cross_check_fail` |
 
-Curated bars are completed bars only: a bar whose `bar_end` is after the fetch time of the payload it came from is dropped. Weekly and monthly bars are built from the series' own daily bars once their period has ended. When several raw files cover the same bar or observation, the one with the latest `fetched_at` wins.
+Curated bars are completed bars only: a bar whose `bar_end` is after the fetch time of the payload it came from is dropped. Weekly and monthly bars are built from the series' own daily bars once their period has ended, which is known only when a daily bar with `bar_end` at or after the period end exists; the aggregate's `available_at` is that daily bar's `available_at` (normally the period's last day, so `bar_end` + delay, but later when the last day is missing). An aggregate with fewer daily bars than the calendar expects has quality `low`. Weekly bars are labelled with their first day, monthly bars with the first of the month. When several raw files cover the same bar or observation, the one with the latest `fetched_at` wins.
 
 `observations` (non-bar series): series_id, period_date, period_end, value, available_at, vintage, quality.
 
