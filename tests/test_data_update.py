@@ -1,0 +1,157 @@
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from shutil import copytree
+
+import httpx
+import pytest
+
+from tt.config import load_config
+from tt.sources.http import HttpClient
+from tt.store.manifest import Manifest
+
+STORED_BAR = 1795910400  # 2026-11-29 00:00 UTC
+
+
+def test_fetch_windows(tmp_path: Path) -> None:
+    from tt.data_update import fetch_all
+
+    repo = tmp_path / "repo"
+    copytree(Path(__file__).parents[1] / "config", repo / "config")
+    data_root = repo / "data"
+    config = load_config(repo)
+    clock = datetime(2026, 11, 30, 12, tzinfo=UTC)
+    bitstamp: list[httpx.QueryParams] = []
+    coinbase: list[httpx.QueryParams] = []
+    clients = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "www.bitstamp.net":
+            params = request.url.params
+            bitstamp.append(params)
+            page_start = int(params["start"])
+            page_end = page_start + int(params["limit"]) * 86400
+            ohlc = []
+            if page_start <= STORED_BAR < page_end:  # one stored bar on 2026-11-29
+                ohlc = [
+                    {
+                        "timestamp": str(STORED_BAR),
+                        "open": "1",
+                        "high": "1",
+                        "low": "1",
+                        "close": "1",
+                        "volume": "1",
+                    }
+                ]
+            return httpx.Response(200, json={"data": {"pair": "BTC/USD", "ohlc": ohlc}})
+        assert request.url.host == "api.exchange.coinbase.com"
+        coinbase.append(request.url.params)
+        return httpx.Response(200, json=[])
+
+    def factory(intervals: dict[str, float]) -> HttpClient:
+        clients.append(intervals)
+        return HttpClient(
+            httpx.MockTransport(respond), min_interval_s=intervals, sleep=lambda _: None
+        )
+
+    outcomes = fetch_all(repo, data_root, config, factory, lambda: clock)
+    assert [outcome.series_id for outcome in outcomes] == ["BTC.spot.bitstamp", "BTC.spot.coinbase"]
+    assert [outcome.n_payloads for outcome in outcomes] == [len(bitstamp), len(coinbase)]
+    assert all(outcome.ok and outcome.error is None for outcome in outcomes)
+    assert len(clients) == 2
+    assert bitstamp[0]["start"] == "1356998400"
+    assert coinbase[0]["start"] == "2013-01-01T00:00:00Z"
+    last = bitstamp[-1]
+    last_day = datetime.fromtimestamp(int(last["start"]), UTC) + timedelta(
+        days=int(last["limit"]) - 1
+    )
+    assert last_day.date() == clock.date()
+
+    bitstamp.clear()
+    coinbase.clear()
+    clock += timedelta(days=1)
+    outcomes = fetch_all(repo, data_root, config, factory, lambda: clock)
+    assert all(outcome.ok for outcome in outcomes)
+    # Resumes three days before the newest stored bar (2026-11-29), not the fetch time.
+    assert len(bitstamp) == 1
+    assert bitstamp[0]["start"] == "1795651200"
+    assert bitstamp[0]["limit"] == "6"
+
+
+def test_resumes_from_stored_data_not_fetch_time(tmp_path: Path) -> None:
+    from tt.data_update import fetch_all
+    from tt.store.raw import RawStore
+
+    repo = tmp_path / "repo"
+    copytree(Path(__file__).parents[1] / "config", repo / "config")
+    data_root = repo / "data"
+    config = load_config(repo)
+    clock = datetime(2026, 11, 30, 12, tzinfo=UTC)
+    # A successful fetch today whose stored data ends on 2015-06-01.
+    bar = {
+        "timestamp": "1433116800",
+        "open": "1",
+        "high": "1",
+        "low": "1",
+        "close": "1",
+        "volume": "1",
+    }
+    content = json.dumps({"data": {"pair": "BTC/USD", "ohlc": [bar]}}).encode()
+    raw_file = RawStore(data_root).write("bitstamp", "BTC.spot.bitstamp", clock, content, "json")
+    Manifest(data_root / "tt.duckdb").record_ok(
+        raw_file, "bitstamp", "BTC.spot.bitstamp", "https://www.bitstamp.net/api/v2/ohlc/btcusd/"
+    )
+    bitstamp: list[httpx.QueryParams] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.exchange.coinbase.com":
+            return httpx.Response(200, json=[])
+        bitstamp.append(request.url.params)
+        return httpx.Response(200, json={"data": {"pair": "BTC/USD", "ohlc": []}})
+
+    def factory(intervals: dict[str, float]) -> HttpClient:
+        return HttpClient(
+            httpx.MockTransport(respond), min_interval_s=intervals, sleep=lambda _: None
+        )
+
+    outcomes = fetch_all(repo, data_root, config, factory, lambda: clock + timedelta(hours=1))
+    assert all(outcome.ok for outcome in outcomes)
+    # 2015-05-29 (stored 2015-06-01 minus three days), not 2026-11-27: no hole.
+    assert bitstamp[0]["start"] == "1432857600"
+
+
+def test_fetch_error_redacts_url_and_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tt.data_update import fetch_all
+    from tt.sources.http import FetchError
+
+    repo = tmp_path / "repo"
+    copytree(Path(__file__).parents[1] / "config", repo / "config")
+    data_root = repo / "data"
+    clock = datetime(2026, 11, 30, 12, tzinfo=UTC)
+    original_get = HttpClient.get
+    credential = "mock-credential-value"
+
+    def get(self: HttpClient, url: str, *args, **kwargs):
+        if "bitstamp" in url:
+            raise FetchError(f"HTTP 500 for {url}?api_key={credential}")
+        return original_get(self, url, *args, **kwargs)
+
+    def factory(intervals: dict[str, float]) -> HttpClient:
+        return HttpClient(
+            httpx.MockTransport(lambda _: httpx.Response(200, json=[])),
+            min_interval_s=intervals,
+            sleep=lambda _: None,
+        )
+
+    monkeypatch.setattr(HttpClient, "get", get)
+    failed, succeeded = fetch_all(repo, data_root, load_config(repo), factory, lambda: clock)
+    assert not failed.ok and failed.n_payloads == 0
+    assert failed.error and "api_key=***" in failed.error and credential not in failed.error
+    assert succeeded.ok
+    (row,) = Manifest(data_root / "tt.duckdb").rows(series_id=failed.series_id)
+    assert row.status == "error"
+    assert row.fetched_at == clock
+    assert row.request_url_redacted.endswith("?api_key=***")
+    assert row.error == failed.error

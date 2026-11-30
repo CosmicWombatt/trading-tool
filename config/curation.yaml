@@ -1,0 +1,12 @@
+# Everything here changes curated output, so it is part of the snapshot id (ARCHITECTURE.md §4.6).
+bar_delay_minutes:        # available_at = bar_end + delay, per source
+  bitstamp: 5
+  coinbase: 5
+cross_check:
+  close_pct: 0.005        # aligned closes agree within 0.5% (PRD §8)
+  min_overlap: 250        # below this: insufficient_overlap, single_source (FR-D4)
+  min_share: 0.99         # share of aligned closes within close_pct for a pair to pass (PRD §7 1b)
+  start: 2018-01-01       # compare from here; 2015-2017 exchanges genuinely diverged (owner, 2026-11-30)
+quality:
+  jump_pct:
+    BTC: 0.25             # daily close-to-close move above this is a warning

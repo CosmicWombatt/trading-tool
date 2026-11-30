@@ -1,6 +1,6 @@
 # Trading Tool — Product Requirements
 
-Status: v0.3, 2026-11-29 (revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
+Status: v0.3.1, 2026-11-30 (Phase 1b split into milestones; v0.3 revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
 
 ## 1. Purpose
 
@@ -162,6 +162,28 @@ Each milestone below is one branch and pull request.
 - [ ] Hand-checked fixtures pass: BTC daily and weekly bars over a weekend; a holiday-shortened metals week; a delayed CPI release (ALFRED vintage and `available_at`); a CFTC report shifted by a federal holiday.
 - [ ] No stored URL or log contains an API key (test).
 
+1b is delivered as three milestones, each its own branch and pull request. 1b is done when 1b.3 merges and every criterion above holds over the full series set.
+
+**1b.1. Store and BTC.** Project setup, config, raw store and manifest, bar curation, snapshots, quality checks and cross-check, Bitstamp and Coinbase adapters. Done when:
+
+- [ ] `tt data update` fetches the BTC series and publishes a snapshot atomically; a forced failure mid-refresh leaves the previous snapshot in use and marked stale.
+- [ ] `tt data rebuild` twice gives byte-identical output and the same snapshot id; changing a lag rule changes the snapshot id.
+- [ ] The Bitstamp/Coinbase cross-check, from 2018-01-01, reports the share of aligned closes within tolerance (at least 99% required) with exceptions listed; BTC before 2018 is reported as single-source.
+- [ ] Hand-checked fixture passes: BTC daily and weekly bars over a weekend.
+
+**1b.2. Macro and positioning.** FRED/ALFRED adapter (macro, AUD/USD, intermarket series on FRED), CFTC adapter, US federal holiday calendar and release schedules. Done when:
+
+- [ ] `tt data update` also fetches every FRED and CFTC series in §4.1 and publishes them as observations with `available_at`.
+- [ ] Hand-checked fixtures pass: a delayed CPI release (ALFRED vintage and `available_at`); a CFTC report shifted by a federal holiday.
+- [ ] Rows before a series' first ALFRED vintage carry an estimated `available_at` and are flagged as estimated.
+- [ ] No stored URL or log contains an API key (test, through a mocked FRED endpoint).
+
+**1b.3. Metals, ASX 200 and on-chain.** Dukascopy, Yahoo, Coin Metrics and World Bank adapters, exchange holiday calendars. Done when:
+
+- [ ] `tt data update` fetches all Phase 1 series, and the 1b.1 snapshot and rebuild criteria hold over the full set.
+- [ ] Hand-checked fixture passes: a holiday-shortened metals week.
+- [ ] The cross-check report lists gold, silver and the ASX 200 as single-source.
+
 **1c. Chartbook spike.** Done when:
 
 - [ ] On one instrument, the owner can draw a zone and a level, save a scenario with invalidation, close the app, reopen it, and replay it with later bars hidden.
@@ -210,4 +232,6 @@ Each addition starts from a stated question and goes through the same validation
 - Phase 1a (2026-11-30, `docs/sources.md`): no free daily source for gold, silver or the ASX 200 passes §4.3. Resolved by the owner 2026-11-30, knowingly accepting the terms risk for personal use: gold and silver spot from Dukascopy (scripted, throttled; manual export of the same Dukascopy data if scripted access is blocked); GLD, SLV and IAU tradable closes and COMEX futures context from Yahoo; ASX 200 from Yahoo `^AXJO`. History and daily updates for one series come from the same vendor. Joining two vendors into one series is a splice: it gets its own series id and a recorded alignment rule.
 - Camel Finance and Severino workflows are specified from the review and public material; the owner to confirm they match how he reads them.
 - Cross-check tolerance default 0.5% on aligned closes.
+- Phase 1b split into milestones 1b.1–1b.3 (owner, 2026-11-30). Before a FRED series' first ALFRED vintage, `available_at` defaults to the longest release lag seen in that series' early vintages, flagged as estimated (to confirm in 1b.2). Gold and silver daily bar boundaries and the Coin Metrics licence are decided in 1b.3.
+- BTC cross-check window (owner, 2026-11-30): the first real run (snapshot `be08c789…`) found Bitstamp and Coinbase closes within 0.5% on 92.99% of 4,151 days. The misses are 2015–2017, when the exchanges genuinely traded apart (2017: 61% within). From 2018 the share is 99.69%. The cross-check therefore runs from 2018-01-01 (`curation.yaml` `cross_check.start`); earlier BTC days are single-source.
 - Resolved 2026-11-29: development and running happen locally on Windows, in WSL (Ubuntu) via VS Code; Codex and Claude Code run there.
