@@ -4,12 +4,13 @@ from pathlib import Path
 
 import httpx
 import pytest
+from polars.testing import assert_frame_equal
 
 from tt.config import load_config
 from tt.sources.bitstamp import BitstampAdapter
 from tt.sources.coinbase import CoinbaseAdapter
 from tt.sources.http import FetchError, HttpClient
-from tt.sources.registry import get_adapter, min_interval_s
+from tt.sources.registry import get_adapter, get_parser, min_interval_s
 
 FETCHED_AT = datetime(2026, 11, 30, 1, 0, tzinfo=UTC)
 
@@ -37,6 +38,15 @@ def test_get_adapter(client: HttpClient) -> None:
     assert bitstamp.name == "bitstamp"
     assert type(coinbase) is CoinbaseAdapter
     assert coinbase.name == "coinbase"
+
+
+def test_get_parser(client: HttpClient) -> None:
+    fixture = Path(__file__).parents[1] / "fixtures/sources/bitstamp_2024-03-01_14d.json"
+    content = fixture.read_bytes()
+    adapter = BitstampAdapter(client, lambda: FETCHED_AT)
+    parser = get_parser("bitstamp")
+    assert parser is BitstampAdapter.parse
+    assert_frame_equal(parser(content), adapter.parse(content))
 
 
 def test_get_unknown_adapter(client: HttpClient) -> None:

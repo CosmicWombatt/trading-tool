@@ -5,12 +5,21 @@ from datetime import datetime
 from importlib import import_module
 from typing import Protocol, cast
 
+import polars as pl
+
 from tt.sources.base import SourceAdapter
 from tt.sources.http import HttpClient
 
 
+class _AdapterClass(Protocol):
+    def __call__(self, client: HttpClient, now: Callable[[], datetime], /) -> SourceAdapter: ...
+
+    @staticmethod
+    def parse(content: bytes) -> pl.DataFrame: ...
+
+
 class _AdapterModule(Protocol):
-    ADAPTER: Callable[[HttpClient, Callable[[], datetime]], SourceAdapter]
+    ADAPTER: _AdapterClass
     MIN_INTERVAL_S: dict[str, float]
 
 
@@ -33,6 +42,10 @@ def _load_adapter_module(source: str) -> _AdapterModule:
 
 def get_adapter(source: str, client: HttpClient, now: Callable[[], datetime]) -> SourceAdapter:
     return _load_adapter_module(source).ADAPTER(client, now)
+
+
+def get_parser(source: str) -> Callable[[bytes], pl.DataFrame]:
+    return _load_adapter_module(source).ADAPTER.parse
 
 
 def min_interval_s(source: str) -> dict[str, float]:
