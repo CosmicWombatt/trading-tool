@@ -226,7 +226,7 @@ def test_check_lists_failed_pair_exceptions(repo: Path) -> None:
         line.strip().split()
         for line in result.stdout.splitlines()
         if line.strip().startswith("2024-01-0")
-    ] == [[f"2024-01-0{day}", "110.0", "100.0", "10.00%"] for day in range(2, 6)]
+    ] == [[f"2024-01-0{day}", "110.0", "100.0", "10.00%"] for day in range(1, 5)]
 
 
 def test_status_without_snapshot(repo: Path) -> None:

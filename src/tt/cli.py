@@ -164,7 +164,9 @@ def check() -> None:
     for pair in pairs:
         _print_cross_check(pair, config.curation.cross_check_close_pct)
         for bar_end, left, right, deviation in pair["exceptions"][:20]:
-            typer.echo(f"  {datetime.fromisoformat(bar_end).date()} {left} {right} {deviation:.2%}")
+            # Cross-checks pair daily bars; show the candle's own date, not its end.
+            day = (datetime.fromisoformat(bar_end) - timedelta(days=1)).date()
+            typer.echo(f"  {day} {left} {right} {deviation:.2%}")
 
     daily = access.bars(timeframe="1d")
     groups = daily.partition_by("series_id", as_dict=True)
