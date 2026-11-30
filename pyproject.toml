@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Personal market analysis platform (Trading Tool)"
 requires-python = ">=3.12"
 dependencies = [
+    "duckdb>=2.0.1",
+    "httpx>=0.29.0",
     "pyyaml>=6.0.4",
     "typer>=0.29.3",
 ]
