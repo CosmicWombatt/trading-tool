@@ -5,6 +5,7 @@ from shutil import copytree
 import pytest
 
 from tt.store import snapshot
+from tt.store.curate import OBSERVATIONS_SCHEMA
 from tt.store.raw import RawStore
 
 
@@ -55,3 +56,16 @@ def test_live_access_pins_current(tmp_path: Path) -> None:
     assert access.bars(timeframe="1d").height == 14
     assert access.bars().height >= 14
     assert access.quality()["cross_checks"][0]["n_overlap"] == 0
+
+
+def test_live_observations_on_pre_observation_snapshot(tmp_path: Path) -> None:
+    from tt.access import DataAccess
+
+    path = tmp_path / "curated/snapshots/legacy"
+    path.mkdir(parents=True)
+    (path / "quality.json").write_text('{"issues":[],"cross_checks":[]}\n')
+    snapshot.publish(tmp_path, "legacy")
+
+    observations = DataAccess("live", tmp_path).observations(series_id="US.macro.CPIAUCSL")
+    assert observations.schema == OBSERVATIONS_SCHEMA
+    assert observations.is_empty()

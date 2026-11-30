@@ -23,10 +23,16 @@ import duckdb
 import polars as pl
 
 from tt.config import ConfigError, content_hash, load_config
-from tt.quality.checks import Issue, QualityReport, run_checks
+from tt.quality.checks import Issue, QualityReport, run_checks, run_observation_checks
 from tt.sources.http import redact_error
 from tt.sources.registry import get_parser
-from tt.store.curate import BARS_SCHEMA, ParsedRaw, curate_bars
+from tt.store.curate import (
+    BARS_SCHEMA,
+    OBSERVATIONS_SCHEMA,
+    ParsedRaw,
+    curate_bars,
+    curate_observations,
+)
 from tt.store.raw import _FETCH_TIME_FORMAT, RawStore
 
 _PACKAGE_DIR = Path(__file__).parents[1]
@@ -187,26 +193,31 @@ def _build_snapshot(repo_root: Path, data_root: Path) -> BuildResult:
     frames: list[pl.DataFrame] = []
     raw_inputs: list[dict[str, str]] = []
     fetch_times: list[datetime] = []
+
+    def load_raw(source: str, series_id: str) -> list[ParsedRaw]:
+        files = store.list_files(source, series_id)
+        if not files:
+            return []
+        parse = get_parser(source)
+        parsed = []
+        for file in files:
+            parsed.append(ParsedRaw(file.fetched_at, file.path.name, parse(file.path.read_bytes())))
+            fetch_times.append(file.fetched_at)
+            raw_inputs.append(
+                {
+                    "source": source,
+                    "series_id": series_id,
+                    "file": file.path.relative_to(data_root).as_posix(),
+                    "sha256": file.sha256,
+                }
+            )
+        return parsed
+
     for instrument in config.instruments.values():
         for series_id, series in sorted(instrument.series.items()):
-            files = store.list_files(series.source, series_id)
-            if not files:
+            parsed = load_raw(series.source, series_id)
+            if not parsed:
                 continue
-            parse = get_parser(series.source)
-            parsed = []
-            for file in files:
-                parsed.append(
-                    ParsedRaw(file.fetched_at, file.path.name, parse(file.path.read_bytes()))
-                )
-                fetch_times.append(file.fetched_at)
-                raw_inputs.append(
-                    {
-                        "source": series.source,
-                        "series_id": series_id,
-                        "file": file.path.relative_to(data_root).as_posix(),
-                        "sha256": file.sha256,
-                    }
-                )
             frames.append(
                 curate_bars(
                     series,
@@ -216,6 +227,16 @@ def _build_snapshot(repo_root: Path, data_root: Path) -> BuildResult:
                     parsed,
                 )
             )
+    bar_as_of = max(fetch_times, default=None)
+    observation_frames: list[pl.DataFrame] = []
+    observation_notes: dict[str, dict[str, object]] = {}
+    for series_id, series in sorted(config.observations.items()):
+        parsed = load_raw(series.source, series_id)
+        if parsed:
+            curated = curate_observations(series, config, parsed)
+            observation_frames.append(curated.frame)
+            observation_notes[series_id] = curated.notes
+
     if not raw_inputs:
         raise BuildError("No raw files for any configured series")
 
@@ -224,11 +245,21 @@ def _build_snapshot(repo_root: Path, data_root: Path) -> BuildResult:
     bars = (
         invalid
         if invalid is not None
-        else pl.concat(frames).sort(
+        else pl.concat(frames or [pl.DataFrame(schema=BARS_SCHEMA)]).sort(
             "series_id", pl.col("timeframe").replace_strict(_TIMEFRAME_ORDER), "bar_start"
         )
     )
-    report = run_checks(bars, config, as_of=max(fetch_times))
+    invalid_observations = next(
+        (frame for frame in observation_frames if frame.schema != OBSERVATIONS_SCHEMA), None
+    )
+    observations = (
+        invalid_observations
+        if invalid_observations is not None
+        else pl.concat(observation_frames or [pl.DataFrame(schema=OBSERVATIONS_SCHEMA)])
+    )
+    report = run_checks(bars, config, as_of=bar_as_of or max(fetch_times))
+    observation_issues = run_observation_checks(observations, observation_notes)
+    report = replace(report, issues=[*report.issues, *observation_issues])
     blocking = [issue for issue in report.issues if issue.severity == "blocking"]
     if blocking:
         checks = ", ".join(sorted({issue.check for issue in blocking}))
@@ -250,6 +281,7 @@ def _build_snapshot(repo_root: Path, data_root: Path) -> BuildResult:
     quality = {
         "issues": [asdict(issue) for issue in report.issues],
         "cross_checks": [asdict(check) for check in report.cross_checks],
+        "observations": observation_notes,
     }
 
     curated = data_root / "curated"
@@ -258,6 +290,9 @@ def _build_snapshot(repo_root: Path, data_root: Path) -> BuildResult:
     staging.mkdir()
     try:
         report.bars.write_parquet(staging / "bars.parquet", compression="zstd", statistics=True)
+        observations.write_parquet(
+            staging / "observations.parquet", compression="zstd", statistics=True
+        )
         (staging / "quality.json").write_bytes(_canonical_json(quality) + b"\n")
         (staging / "inputs.json").write_bytes(_canonical_json(inputs) + b"\n")
         for path in sorted(staging.iterdir()):

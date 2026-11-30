@@ -172,3 +172,44 @@ def test_transport_error_does_not_expose_its_message(
         mock_client(handler).get(KEYED_URL, expect="json")
     assert "api_key=***" in str(error.value)
     assert error.value.__context__ is None
+
+
+@pytest.mark.parametrize(
+    ("timeouts", "expected_sleeps", "succeeds"),
+    [(2, [2, 4], True), (4, [2, 4, 8], False)],
+)
+def test_transport_errors_are_retried(
+    mock_client: Callable[..., HttpClient],
+    timeouts: int,
+    expected_sleeps: list[int],
+    succeeds: bool,
+) -> None:
+    requests: list[httpx.Request] = []
+    sleeps: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if len(requests) <= timeouts:
+            raise httpx.ReadTimeout(f"timed out reading {request.url}", request=request)
+        return httpx.Response(200)
+
+    client = mock_client(handler, max_retries=3, sleep=sleeps.append)
+    if succeeds:
+        assert client.get(KEYED_URL, expect="json").status_code == 200
+    else:
+        with pytest.raises(FetchError) as error:
+            client.get(KEYED_URL, expect="json")
+        assert str(error.value).startswith("Transport failure (ReadTimeout) for ")
+        assert "SECRET123" not in str(error.value)
+        assert error.value.__context__ is None
+    assert len(requests) == min(timeouts + 1, 4)
+    assert sleeps == expected_sleeps
+
+
+def test_timeouts_allow_large_responses() -> None:
+    client = HttpClient()
+    try:
+        timeout = client._client.timeout  # pyright: ignore[reportPrivateUsage]
+        assert (timeout.connect, timeout.read) == (10.0, 120.0)
+    finally:
+        client.close()

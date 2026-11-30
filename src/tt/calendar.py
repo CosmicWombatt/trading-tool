@@ -1,0 +1,76 @@
+"""Calculate observation release timestamps from configured schedules."""
+
+from collections.abc import Set
+from datetime import UTC, date, datetime, time, timedelta
+
+from tt.config import Config, Releases
+
+ONE_DAY = timedelta(days=1)
+
+
+def _check_coverage(day: date, calendar_from: date | None, through: date | None) -> None:
+    if calendar_from is not None and day < calendar_from:
+        raise ValueError(f"{day} is before calendar coverage from {calendar_from}")
+    if through is not None and day > through:
+        raise ValueError(f"{day} is after calendar coverage through {through}")
+
+
+def nth_business_day_after(
+    day: date,
+    n: int,
+    holidays: Set[date],
+    through: date | None,
+    *,
+    calendar_from: date | None = None,
+) -> date:
+    """Count weekdays after day, excluding holidays and requiring calendar coverage."""
+    if n < 1:
+        raise ValueError("n must be at least 1")
+    _check_coverage(day, calendar_from, through)
+    while n:
+        day += ONE_DAY
+        _check_coverage(day, calendar_from, through)
+        if day.weekday() < 5 and day not in holidays:
+            n -= 1
+    return day
+
+
+def cftc_available_at(position: date, dataset: str, config: Config) -> tuple[datetime, bool]:
+    """Return the CFTC release timestamp and whether it is estimated."""
+    releases = config.curation.releases
+    if releases is None:
+        raise ValueError("CFTC releases are not configured")
+    cftc = releases.cftc
+    holidays = config.calendars[cftc.calendar]
+    calendar_from = config.calendar_from[cftc.calendar]
+    through = config.calendar_through[cftc.calendar]
+    _check_coverage(position, calendar_from, through)
+    override = next((rule for rule in cftc.overrides if rule.first <= position <= rule.last), None)
+    estimated = False
+    if override is not None and override.exact is not None:
+        release_day = override.exact
+    else:
+        release_day = nth_business_day_after(
+            position, cftc.business_days_after, holidays, through, calendar_from=calendar_from
+        )
+        if override is not None and override.not_before is not None:
+            release_day = max(release_day, override.not_before)
+            estimated = True
+
+    backfill = cftc.backfills.get(dataset)
+    if backfill is not None and position < backfill.positions_before:
+        release_day = max(release_day, backfill.not_before)
+        estimated = True
+
+    _check_coverage(release_day, calendar_from, through)
+    available_at = datetime.combine(release_day, cftc.time, releases.timezone).astimezone(UTC)
+    return available_at, estimated
+
+
+def fred_available_at(series_id: str, vintage: date, releases: Releases) -> datetime:
+    """Return the FRED vintage timestamp, using next-day midnight if no time is listed."""
+    release_time = releases.fred_times.get(series_id)
+    if release_time is None:
+        vintage += ONE_DAY
+        release_time = time.min
+    return datetime.combine(vintage, release_time, releases.timezone).astimezone(UTC)

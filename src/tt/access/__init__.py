@@ -5,6 +5,7 @@ from pathlib import Path
 
 import polars as pl
 
+from tt.store.curate import OBSERVATIONS_SCHEMA
 from tt.store.snapshot import read_current
 
 
@@ -32,6 +33,17 @@ class DataAccess:
         if timeframe is not None:
             bars = bars.filter(pl.col("timeframe") == timeframe)
         return bars.collect()
+
+    def observations(self, series_id: str | None = None, field: str | None = None) -> pl.DataFrame:
+        path = self._path / "observations.parquet"
+        if not path.exists() and "observations" not in self.quality():
+            return pl.DataFrame(schema=OBSERVATIONS_SCHEMA)
+        observations = pl.scan_parquet(path)
+        if series_id is not None:
+            observations = observations.filter(pl.col("series_id") == series_id)
+        if field is not None:
+            observations = observations.filter(pl.col("field") == field)
+        return observations.collect()
 
     def quality(self) -> dict:
         return json.loads((self._path / "quality.json").read_bytes())

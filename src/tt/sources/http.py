@@ -83,7 +83,8 @@ class HttpClient:
         logs.configure()
         if max_retries < 0:
             raise ValueError("max_retries must be non-negative")
-        self._client = httpx.Client(transport=transport)
+        # FRED vintage windows and full CFTC histories take several seconds; httpx defaults to 5.
+        self._client = httpx.Client(transport=transport, timeout=httpx.Timeout(120.0, connect=10.0))
         self._min_interval_s = dict(min_interval_s or {})
         self._max_retries = max_retries
         self._clock = clock
@@ -139,8 +140,15 @@ class HttpClient:
             request = self._client.build_request("GET", request_url)
 
             for attempt in range(self._max_retries + 1):
-                failure = "Transport failure"
-                response = self._send(request)
+                try:
+                    response = self._send(request)
+                except httpx.TransportError as error:
+                    # Only the type name: the message may quote the URL with its credentials.
+                    failure = f"Transport failure ({type(error).__name__})"
+                    if attempt == self._max_retries:
+                        break
+                    self._sleep(2 ** (attempt + 1))
+                    continue
                 status = response.status_code
                 if response.is_success:
                     content_type = response.headers.get("content-type", "")

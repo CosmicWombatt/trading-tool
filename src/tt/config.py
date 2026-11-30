@@ -2,17 +2,24 @@
 
 import hashlib
 import json
+import logging
 import os
+import re
 from dataclasses import dataclass
-from datetime import date, datetime
+from dataclasses import field as dataclass_field
+from datetime import date, datetime, time
+from itertools import pairwise
 from pathlib import Path
 from typing import TypeVar
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from yaml.constructor import ConstructorError
 from yaml.nodes import ScalarNode
 
 SERIES_TYPES = frozenset({"spot", "benchmark", "tradable", "futures", "monthly_context"})
+OBSERVATION_TYPES = SERIES_TYPES | {"macro", "positioning"}
+OBSERVATION_FREQUENCIES = frozenset({"daily", "weekly", "monthly"})
 
 
 class ConfigError(ValueError):
@@ -39,6 +46,20 @@ class Series:
 
 
 @dataclass(frozen=True)
+class ObservationSeries:
+    id: str
+    instrument: str
+    type: str
+    source: str
+    symbol: str
+    frequency: str
+    units: str
+    dataset: str | None
+    fields: dict[str, str]
+    alfred: bool = True
+
+
+@dataclass(frozen=True)
 class Instrument:
     id: str
     calendar: str
@@ -51,6 +72,38 @@ class Instrument:
 
 
 @dataclass(frozen=True)
+class Override:
+    first: date
+    last: date
+    exact: date | None
+    not_before: date | None
+    note: str
+
+
+@dataclass(frozen=True)
+class Backfill:
+    positions_before: date
+    not_before: date
+
+
+@dataclass(frozen=True)
+class CftcReleases:
+    calendar: str
+    time: time
+    business_days_after: int
+    overrides: tuple[Override, ...]
+    backfills: dict[str, Backfill]
+
+
+@dataclass(frozen=True)
+class Releases:
+    timezone: ZoneInfo
+    fred_times: dict[str, time]
+    fred_early_window_days: int
+    cftc: CftcReleases
+
+
+@dataclass(frozen=True)
 class Curation:
     bar_delay_minutes: dict[str, int]
     cross_check_close_pct: float
@@ -58,6 +111,7 @@ class Curation:
     cross_check_min_share: float
     cross_check_start: date | None
     jump_pct: dict[str, float]
+    releases: Releases | None = None
 
 
 @dataclass(frozen=True)
@@ -73,6 +127,9 @@ class Config:
     curation: Curation
     settings: Settings
     calendars: dict[str, frozenset[date]]
+    observations: dict[str, ObservationSeries] = dataclass_field(default_factory=dict)
+    calendar_through: dict[str, date | None] = dataclass_field(default_factory=dict)
+    calendar_from: dict[str, date | None] = dataclass_field(default_factory=dict)
 
 
 @dataclass(frozen=True, repr=False)
@@ -175,16 +232,42 @@ class _ConfigFile:
                 pass
         raise self.error(key, "expected an ISO date")
 
+    def time(self, value: object, key: str) -> time:
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{2}:[0-9]{2}", value):
+            try:
+                return time.fromisoformat(value)
+            except ValueError:
+                pass
+        raise self.error(key, "expected a time in HH:MM format")
 
-def _load_calendars(directory: Path) -> dict[str, frozenset[date]]:
+    def positive_int(self, value: object, key: str) -> int:
+        number = self.expect(value, int, key)
+        if number < 1:
+            raise self.error(key, "must be at least 1")
+        return number
+
+
+def _load_calendars(
+    directory: Path,
+) -> tuple[dict[str, frozenset[date]], dict[str, date | None], dict[str, date | None]]:
     calendars: dict[str, frozenset[date]] = {}
+    calendar_from: dict[str, date | None] = {}
+    calendar_through: dict[str, date | None] = {}
     for path in sorted(directory.glob("*.yaml")):
         file = _ConfigFile(path)
         holidays = file.expect(file.data.get("holidays"), list, "holidays")
         calendars[path.stem] = frozenset(
             file.date(holiday, f"holidays[{index}]") for index, holiday in enumerate(holidays)
         )
-    return calendars
+        from_value = file.data.get("from")
+        through_value = file.data.get("through")
+        first = None if from_value is None else file.date(from_value, "from")
+        last = None if through_value is None else file.date(through_value, "through")
+        if first is not None and last is not None and first > last:
+            raise file.error("from", "must be on or before through")
+        calendar_from[path.stem] = first
+        calendar_through[path.stem] = last
+    return calendars, calendar_from, calendar_through
 
 
 def _load_series(file: _ConfigFile, instrument: str, series_id: str, value: object) -> Series:
@@ -206,6 +289,52 @@ def _load_series(file: _ConfigFile, instrument: str, series_id: str, value: obje
         price=file.string(data.get("price"), f"{series_id}.price"),
         ccy=file.string(data.get("ccy"), f"{series_id}.ccy"),
         units=file.string(data.get("units"), f"{series_id}.units"),
+    )
+
+
+def _load_observation(file: _ConfigFile, series_id: str, value: object) -> ObservationSeries:
+    key = f"observations.{series_id}"
+    parts = series_id.split(".")
+    if len(parts) != 3 or any(not part.strip() for part in parts):
+        raise file.error(key, "expected a series id of the form <INSTRUMENT>.<type>.<name>")
+    instrument, series_type, _ = parts
+    if series_type not in OBSERVATION_TYPES:
+        raise file.error(f"{key}.type", f"unknown observation type {series_type!r}")
+
+    data = file.mapping(value, key)
+    source = file.string(data.get("source"), f"{key}.source")
+    frequency = file.string(data.get("frequency"), f"{key}.frequency")
+    if frequency not in OBSERVATION_FREQUENCIES:
+        raise file.error(f"{key}.frequency", f"unknown frequency {frequency!r}")
+    if source != "fred" and "alfred" in data:
+        raise file.error(f"{key}.alfred", "only allowed for FRED observations")
+
+    dataset = None
+    fields: dict[str, str] = {}
+    if source == "cftc":
+        dataset = file.string(data.get("dataset"), f"{key}.dataset")
+        columns = file.mapping(data.get("fields"), f"{key}.fields")
+        if not columns:
+            raise file.error(f"{key}.fields", "expected a nonempty mapping")
+        for name, column in columns.items():
+            field_key = f"{key}.fields.{name}"
+            fields[file.string(name, field_key)] = file.string(column, field_key)
+    else:
+        for name in ("dataset", "fields"):
+            if name in data:
+                raise file.error(f"{key}.{name}", "only allowed for CFTC observations")
+
+    return ObservationSeries(
+        id=series_id,
+        instrument=instrument,
+        type=series_type,
+        source=source,
+        symbol=file.string(data.get("symbol"), f"{key}.symbol"),
+        frequency=frequency,
+        units=file.string(data.get("units"), f"{key}.units"),
+        dataset=dataset,
+        fields=fields,
+        alfred=file.expect(data.get("alfred", True), bool, f"{key}.alfred"),
     )
 
 
@@ -274,8 +403,86 @@ def _load_instrument(
     )
 
 
-def _load_curation(path: Path) -> Curation:
-    file = _ConfigFile(path)
+def _load_overrides(file: _ConfigFile, value: object, key: str) -> tuple[Override, ...]:
+    overrides = []
+    for index, item in enumerate(file.expect(value, list, key)):
+        override_key = f"{key}[{index}]"
+        data = file.mapping(item, override_key)
+        positions_key = f"{override_key}.positions"
+        positions = file.expect(data.get("positions"), list, positions_key)
+        if len(positions) != 2:
+            raise file.error(positions_key, "expected two position dates")
+        first = file.date(positions[0], f"{positions_key}[0]")
+        last = file.date(positions[1], f"{positions_key}[1]")
+        if first > last:
+            raise file.error(positions_key, "first position must be on or before last position")
+        if ("exact" in data) == ("not_before" in data):
+            raise file.error(override_key, "expected exactly one of exact and not_before")
+        exact = file.date(data["exact"], f"{override_key}.exact") if "exact" in data else None
+        if exact is not None and exact <= last:
+            raise file.error(f"{override_key}.exact", "must be after the last position date")
+        not_before = (
+            file.date(data["not_before"], f"{override_key}.not_before")
+            if "not_before" in data
+            else None
+        )
+        note = file.string(data.get("note"), f"{override_key}.note")
+        overrides.append(Override(first, last, exact, not_before, note))
+
+    for previous, current in pairwise(sorted(overrides, key=lambda override: override.first)):
+        if current.first <= previous.last:
+            raise file.error(key, f"overlapping position ranges at {current.first}")
+    return tuple(overrides)
+
+
+def _load_cftc_releases(file: _ConfigFile, value: object) -> CftcReleases:
+    key = "releases.cftc"
+    data = file.mapping(value, key)
+    backfills_key = f"{key}.backfills"
+    backfills = {}
+    for dataset, item in file.mapping(data.get("backfills"), backfills_key).items():
+        dataset_key = f"{backfills_key}.{dataset}"
+        backfill = file.mapping(item, dataset_key)
+        backfills[dataset] = Backfill(
+            positions_before=file.date(
+                backfill.get("positions_before"), f"{dataset_key}.positions_before"
+            ),
+            not_before=file.date(backfill.get("not_before"), f"{dataset_key}.not_before"),
+        )
+    return CftcReleases(
+        calendar=file.string(data.get("calendar"), f"{key}.calendar"),
+        time=file.time(data.get("time"), f"{key}.time"),
+        business_days_after=file.positive_int(
+            data.get("business_days_after"), f"{key}.business_days_after"
+        ),
+        overrides=_load_overrides(file, data.get("overrides"), f"{key}.overrides"),
+        backfills=backfills,
+    )
+
+
+def _load_releases(file: _ConfigFile) -> Releases:
+    data = file.mapping(file.data["releases"], "releases")
+    timezone = file.string(data.get("timezone"), "releases.timezone")
+    try:
+        zone = ZoneInfo(timezone)
+    except (ValueError, ZoneInfoNotFoundError) as error:
+        raise file.error("releases.timezone", f"unknown timezone {timezone!r}") from error
+    fred = file.mapping(data.get("fred"), "releases.fred")
+    times = file.mapping(fred.get("times"), "releases.fred.times")
+    return Releases(
+        timezone=zone,
+        fred_times={
+            series_id: file.time(value, f"releases.fred.times.{series_id}")
+            for series_id, value in times.items()
+        },
+        fred_early_window_days=file.positive_int(
+            fred.get("early_window_days"), "releases.fred.early_window_days"
+        ),
+        cftc=_load_cftc_releases(file, data.get("cftc")),
+    )
+
+
+def _load_curation(file: _ConfigFile) -> Curation:
     delays = file.mapping(file.data.get("bar_delay_minutes"), "bar_delay_minutes")
     cross_check = file.mapping(file.data.get("cross_check"), "cross_check")
     quality = file.mapping(file.data.get("quality"), "quality")
@@ -299,6 +506,7 @@ def _load_curation(path: Path) -> Curation:
             instrument: file.number(jump, f"quality.jump_pct.{instrument}")
             for instrument, jump in jumps.items()
         },
+        releases=_load_releases(file) if "releases" in file.data else None,
     )
 
 
@@ -316,18 +524,55 @@ def _load_settings(path: Path) -> Settings:
 def load_config(root: Path) -> Config:
     """Load the configuration under the given repository root."""
     directory = root / "config"
-    calendars = _load_calendars(directory / "calendars")
+    calendars, calendar_from, calendar_through = _load_calendars(directory / "calendars")
     file = _ConfigFile(directory / "instruments.yaml")
     instruments_by_id = file.mapping(file.data.get("instruments"), "instruments")
     instruments = {
         instrument_id: _load_instrument(file, instrument_id, value, calendars)
         for instrument_id, value in instruments_by_id.items()
     }
+    bar_ids = {series_id for instrument in instruments.values() for series_id in instrument.series}
+    observations = {}
+    for series_id, value in file.mapping(file.data.get("observations", {}), "observations").items():
+        if series_id in bar_ids:
+            raise file.error(f"observations.{series_id}", "id also used by a bar series")
+        observations[series_id] = _load_observation(file, series_id, value)
+
+    curation_file = _ConfigFile(directory / "curation.yaml")
+    curation = _load_curation(curation_file)
+    releases = curation.releases
+    if releases is None:
+        if observations:
+            raise curation_file.error("releases", "required when observations are configured")
+    else:
+        for series_id in releases.fred_times:
+            observation = observations.get(series_id)
+            if observation is None or observation.source != "fred":
+                raise curation_file.error(
+                    f"releases.fred.times.{series_id}", "expected a configured FRED observation id"
+                )
+        calendar = releases.cftc.calendar
+        if calendar not in calendars:
+            raise curation_file.error("releases.cftc.calendar", f"unknown calendar {calendar!r}")
+        if calendar_from[calendar] is None or calendar_through[calendar] is None:
+            raise curation_file.error(
+                "releases.cftc.calendar", f"calendar {calendar!r} requires both from and through"
+            )
+        cftc_datasets = {item.dataset for item in observations.values() if item.source == "cftc"}
+        for dataset in releases.cftc.backfills:
+            if dataset not in cftc_datasets:
+                raise curation_file.error(
+                    f"releases.cftc.backfills.{dataset}", "expected a configured CFTC dataset"
+                )
+
     return Config(
         instruments=instruments,
-        curation=_load_curation(directory / "curation.yaml"),
+        curation=curation,
         settings=_load_settings(directory / "settings.yaml"),
         calendars=calendars,
+        observations=observations,
+        calendar_from=calendar_from,
+        calendar_through=calendar_through,
     )
 
 
@@ -335,6 +580,11 @@ def _dotenv_value(path: Path, key: str) -> str | None:
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as error:
+        # Only the error type: the message could quote bytes of the file. A missing key
+        # then fails just the FRED series, so BTC still updates.
+        logging.getLogger(__name__).warning("could not read .env (%s)", type(error).__name__)
         return None
 
     value = None

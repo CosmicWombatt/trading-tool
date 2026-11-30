@@ -9,12 +9,12 @@ import pytest
 from polars.testing import assert_frame_equal
 
 from tt.config import Config, load_config
-from tt.quality.checks import QualityReport, run_checks
+from tt.quality.checks import QualityReport, run_checks, run_observation_checks
 from tt.sources.base import DAILY_BARS_SCHEMA, DailyBar
 from tt.sources.bitstamp import BitstampAdapter
 from tt.sources.coinbase import CoinbaseAdapter
 from tt.sources.http import HttpClient
-from tt.store.curate import ParsedRaw, curate_bars
+from tt.store.curate import OBSERVATIONS_SCHEMA, ParsedRaw, curate_bars
 
 REPO = Path(__file__).resolve().parents[2]
 LEFT = "BTC.spot.bitstamp"
@@ -305,3 +305,51 @@ def test_cross_check_start_excludes_earlier_days(config: Config) -> None:
     assert daily.filter(pl.col("bar_start") < march).height == 2 * 59
     assert daily.filter(pl.col("bar_start") >= march)["quality"].unique().to_list() == ["ok"]
     assert monthly.filter(pl.col("bar_start") == START)["quality"].item() == "single_source"
+
+
+@pytest.fixture
+def observation() -> pl.DataFrame:
+    return pl.DataFrame(
+        [
+            (
+                "US.macro.CPIAUCSL",
+                "value",
+                date(2025, 9, 1),
+                date(2025, 9, 30),
+                date(2025, 10, 24),
+                324.368,
+                datetime(2025, 10, 25, 4, tzinfo=UTC),
+                False,
+                "ok",
+            )
+        ],
+        schema=OBSERVATIONS_SCHEMA,
+        orient="row",
+    )
+
+
+def test_observation_schema_and_duplicate_are_blocking(observation: pl.DataFrame) -> None:
+    (schema,) = run_observation_checks(observation.drop("quality"), {})
+    duplicate = observation.with_columns(value=pl.lit(300.0))
+    (issue,) = run_observation_checks(pl.concat([observation, duplicate]), {})
+
+    assert (schema.check, schema.severity) == ("schema", "blocking")
+    assert (issue.check, issue.severity, issue.series_id) == (
+        "duplicate",
+        "blocking",
+        "US.macro.CPIAUCSL",
+    )
+    revision = observation.with_columns(vintage=pl.lit(date(2026, 2, 13)))
+    assert run_observation_checks(pl.concat([observation, revision]), {}) == []
+
+
+@pytest.mark.parametrize(("day", "warns"), [(29, True), (30, False)])
+def test_observation_availability_check_uses_utc_date(
+    observation: pl.DataFrame, day: int, warns: bool
+) -> None:
+    rows = observation.with_columns(available_at=pl.lit(datetime(2025, 9, day, 1, tzinfo=UTC)))
+    issues = run_observation_checks(rows, {})
+
+    assert [(issue.check, issue.severity, issue.series_id) for issue in issues] == (
+        [("available_before_period_end", "warning", "US.macro.CPIAUCSL")] if warns else []
+    )

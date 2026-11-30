@@ -27,3 +27,77 @@ instruments:
     cross_check:
       - [BTC.spot.bitstamp, BTC.spot.coinbase]
     fill_series: BTC.spot.coinbase
+
+# Non-bar series, curated into the observations table (ARCHITECTURE.md §4.5).
+# Ids are <INSTRUMENT>.<type>.<name>. Types: the price types above (never mixed with bars of the
+# same instrument), plus macro and positioning. frequency sets period_end: daily and weekly
+# observations end on their own date, monthly on the last day of the month.
+# FRED: symbol is the FRED series id. CFTC: symbol is the contract market code, dataset the
+# Public Reporting dataset id, and fields maps curated field names to the report's columns.
+observations:
+  AUDUSD.spot.fred:          { source: fred, symbol: DEXUSAL,   frequency: daily,   units: USD per AUD }
+  SPX.spot.fred:             { source: fred, symbol: SP500,     frequency: daily,   units: index, alfred: false }
+  NDX.spot.fred:             { source: fred, symbol: NASDAQ100, frequency: daily,   units: index }
+  COPPER.monthly_context.fred: { source: fred, symbol: PCOPPUSDM, frequency: monthly, units: USD per metric ton }
+  US.macro.DGS10:            { source: fred, symbol: DGS10,     frequency: daily,   units: percent }
+  US.macro.DFII10:           { source: fred, symbol: DFII10,    frequency: daily,   units: percent }
+  US.macro.DGS2:             { source: fred, symbol: DGS2,      frequency: daily,   units: percent }
+  US.macro.T10YIE:           { source: fred, symbol: T10YIE,    frequency: daily,   units: percent }
+  US.macro.T5YIFR:           { source: fred, symbol: T5YIFR,    frequency: daily,   units: percent }
+  US.macro.CPIAUCSL:         { source: fred, symbol: CPIAUCSL,  frequency: monthly, units: index }
+  US.macro.DFF:              { source: fred, symbol: DFF,       frequency: daily,   units: percent }
+  US.macro.WALCL:            { source: fred, symbol: WALCL,     frequency: weekly,  units: USD millions }
+  US.macro.M2SL:             { source: fred, symbol: M2SL,      frequency: monthly, units: USD billions }
+  US.macro.DTWEXBGS:         { source: fred, symbol: DTWEXBGS,  frequency: daily,   units: index }
+  US.macro.VIXCLS:           { source: fred, symbol: VIXCLS,    frequency: daily,   units: index }
+  US.macro.UNRATE:           { source: fred, symbol: UNRATE,    frequency: monthly, units: percent }
+  XAU.positioning.cftc:
+    source: cftc
+    symbol: "088691"          # COMEX gold
+    dataset: 72hh-3qpy        # disaggregated, futures only
+    frequency: weekly
+    units: contracts
+    fields: &disaggregated
+      open_interest: open_interest_all
+      producer_long: prod_merc_positions_long
+      producer_short: prod_merc_positions_short
+      swap_long: swap_positions_long_all
+      swap_short: swap__positions_short_all
+      swap_spread: swap__positions_spread_all
+      managed_money_long: m_money_positions_long_all
+      managed_money_short: m_money_positions_short_all
+      managed_money_spread: m_money_positions_spread
+      other_long: other_rept_positions_long
+      other_short: other_rept_positions_short
+      other_spread: other_rept_positions_spread
+      nonreportable_long: nonrept_positions_long_all
+      nonreportable_short: nonrept_positions_short_all
+  XAG.positioning.cftc:
+    source: cftc
+    symbol: "084691"          # COMEX silver
+    dataset: 72hh-3qpy
+    frequency: weekly
+    units: contracts
+    fields: *disaggregated
+  BTC.positioning.cftc:
+    source: cftc
+    symbol: "133741"          # CME bitcoin
+    dataset: gpe5-46if        # traders in financial futures, futures only
+    frequency: weekly
+    units: contracts
+    fields:
+      open_interest: open_interest_all
+      dealer_long: dealer_positions_long_all
+      dealer_short: dealer_positions_short_all
+      dealer_spread: dealer_positions_spread_all
+      asset_manager_long: asset_mgr_positions_long
+      asset_manager_short: asset_mgr_positions_short
+      asset_manager_spread: asset_mgr_positions_spread
+      leveraged_long: lev_money_positions_long
+      leveraged_short: lev_money_positions_short
+      leveraged_spread: lev_money_positions_spread
+      other_long: other_rept_positions_long
+      other_short: other_rept_positions_short
+      other_spread: other_rept_positions_spread
+      nonreportable_long: nonrept_positions_long_all
+      nonreportable_short: nonrept_positions_short_all

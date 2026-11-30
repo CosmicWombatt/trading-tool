@@ -5,17 +5,21 @@ from shutil import copytree
 
 import httpx
 import pytest
+from test_cli_data import CFTC_HOST, FRED_HOST, recorded_response
 
 from tt.config import load_config
 from tt.sources.http import HttpClient
 from tt.store.manifest import Manifest
+from tt.store.raw import RawStore
 
 STORED_BAR = 1795910400  # 2026-11-29 00:00 UTC
+HANDCHECKED = Path(__file__).parent / "fixtures/handchecked"
 
 
-def test_fetch_windows(tmp_path: Path) -> None:
+def test_fetch_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from tt.data_update import fetch_all
 
+    monkeypatch.setenv("FRED_API_KEY", "test-fred-key")
     repo = tmp_path / "repo"
     copytree(Path(__file__).parents[1] / "config", repo / "config")
     data_root = repo / "data"
@@ -26,6 +30,8 @@ def test_fetch_windows(tmp_path: Path) -> None:
     clients = []
 
     def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.host in {FRED_HOST, CFTC_HOST}:
+            return recorded_response(request)
         if request.url.host == "www.bitstamp.net":
             params = request.url.params
             bitstamp.append(params)
@@ -55,10 +61,22 @@ def test_fetch_windows(tmp_path: Path) -> None:
         )
 
     outcomes = fetch_all(repo, data_root, config, factory, lambda: clock)
-    assert [outcome.series_id for outcome in outcomes] == ["BTC.spot.bitstamp", "BTC.spot.coinbase"]
-    assert [outcome.n_payloads for outcome in outcomes] == [len(bitstamp), len(coinbase)]
+    assert [outcome.series_id for outcome in outcomes] == [
+        "BTC.spot.bitstamp",
+        "BTC.spot.coinbase",
+        *sorted(config.observations),
+    ]
+    assert [outcome.n_payloads for outcome in outcomes] == [
+        len(bitstamp),
+        len(coinbase),
+        *([1] * len(config.observations)),
+    ]
     assert all(outcome.ok and outcome.error is None for outcome in outcomes)
-    assert len(clients) == 2
+    assert len(clients) == 4
+    assert [set(intervals) for intervals in clients[:2]] == [
+        {"www.bitstamp.net"},
+        {"api.exchange.coinbase.com"},
+    ]
     assert bitstamp[0]["start"] == "1356998400"
     assert coinbase[0]["start"] == "2013-01-01T00:00:00Z"
     last = bitstamp[-1]
@@ -78,10 +96,12 @@ def test_fetch_windows(tmp_path: Path) -> None:
     assert bitstamp[0]["limit"] == "6"
 
 
-def test_resumes_from_stored_data_not_fetch_time(tmp_path: Path) -> None:
+def test_resumes_from_stored_data_not_fetch_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from tt.data_update import fetch_all
-    from tt.store.raw import RawStore
 
+    monkeypatch.setenv("FRED_API_KEY", "test-fred-key")
     repo = tmp_path / "repo"
     copytree(Path(__file__).parents[1] / "config", repo / "config")
     data_root = repo / "data"
@@ -104,6 +124,8 @@ def test_resumes_from_stored_data_not_fetch_time(tmp_path: Path) -> None:
     bitstamp: list[httpx.QueryParams] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.host in {FRED_HOST, CFTC_HOST}:
+            return recorded_response(request)
         if request.url.host == "api.exchange.coinbase.com":
             return httpx.Response(200, json=[])
         bitstamp.append(request.url.params)
@@ -126,6 +148,7 @@ def test_fetch_error_redacts_url_and_continues(
     from tt.data_update import fetch_all
     from tt.sources.http import FetchError
 
+    monkeypatch.setenv("FRED_API_KEY", "test-fred-key")
     repo = tmp_path / "repo"
     copytree(Path(__file__).parents[1] / "config", repo / "config")
     data_root = repo / "data"
@@ -138,15 +161,23 @@ def test_fetch_error_redacts_url_and_continues(
             raise FetchError(f"HTTP 500 for {url}?api_key={credential}")
         return original_get(self, url, *args, **kwargs)
 
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.host in {FRED_HOST, CFTC_HOST}:
+            return recorded_response(request)
+        return httpx.Response(200, json=[])
+
     def factory(intervals: dict[str, float]) -> HttpClient:
         return HttpClient(
-            httpx.MockTransport(lambda _: httpx.Response(200, json=[])),
+            httpx.MockTransport(respond),
             min_interval_s=intervals,
             sleep=lambda _: None,
         )
 
     monkeypatch.setattr(HttpClient, "get", get)
-    failed, succeeded = fetch_all(repo, data_root, load_config(repo), factory, lambda: clock)
+    config = load_config(repo)
+    failed, succeeded, *observations = fetch_all(repo, data_root, config, factory, lambda: clock)
+    assert {outcome.series_id for outcome in observations} == set(config.observations)
+    assert all(outcome.ok for outcome in observations)
     assert not failed.ok and failed.n_payloads == 0
     assert failed.error and "api_key=***" in failed.error and credential not in failed.error
     assert succeeded.ok
@@ -155,3 +186,47 @@ def test_fetch_error_redacts_url_and_continues(
     assert row.fetched_at == clock
     assert row.request_url_redacted.endswith("?api_key=***")
     assert row.error == failed.error
+
+
+def test_resumes_observations_from_stored_vintage_or_period(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tt.data_update import fetch_all
+
+    monkeypatch.setenv("FRED_API_KEY", "test-fred-key")
+    repo = tmp_path / "repo"
+    copytree(Path(__file__).parents[1] / "config", repo / "config")
+    data_root = repo / "data"
+    now = datetime(2026, 11, 30, 12, tzinfo=UTC)
+    store = RawStore(data_root)
+    # The most recent raw file for CPI has older vintages.
+    cpi_id = "US.macro.CPIAUCSL"
+    for source, series_id, fetched_at, name in (
+        ("fred", cpi_id, now - timedelta(days=2), "fred_CPIAUCSL_2025.json"),
+        ("fred", cpi_id, now - timedelta(days=1), "fred_CPIAUCSL_1971-1973.json"),
+        ("cftc", "XAU.positioning.cftc", now, "cftc_gold_2021-06.json"),
+    ):
+        store.write(source, series_id, fetched_at, (HANDCHECKED / name).read_bytes(), "json")
+    cpi_requests: list[httpx.Request] = []
+    gold_requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        if request.url.host == FRED_HOST and params["series_id"] == "CPIAUCSL":
+            cpi_requests.append(request)
+        if request.url.host == CFTC_HOST and params["cftc_contract_market_code"] == "088691":
+            gold_requests.append(request)
+        return recorded_response(request)
+
+    def factory(intervals: dict[str, float]) -> HttpClient:
+        return HttpClient(
+            httpx.MockTransport(respond), min_interval_s=intervals, sleep=lambda _: None
+        )
+
+    outcomes = fetch_all(repo, data_root, load_config(repo), factory, lambda: now)
+    assert all(outcome.ok for outcome in outcomes)
+    (cpi,) = cpi_requests
+    assert cpi.url.path.endswith("/observations")
+    assert cpi.url.params["realtime_start"] == "2026-02-13"
+    (gold,) = gold_requests
+    assert gold.url.params["$where"] == "report_date_as_yyyy_mm_dd >= '2021-06-01T00:00:00.000'"

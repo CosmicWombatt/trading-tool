@@ -179,6 +179,8 @@ Cross-checks: none of these pairs is like for like (spot vs ETF vs futures), so 
 
 - Bitstamp and Coinbase timestamps are bar starts (UTC). Coinbase returns newest first and includes the unfinished current day; drop any bar whose `bar_end` is after fetch time.
 - Coinbase serves at most 300 bars per request; Bitstamp serves 1,000.
+- FRED: one request may span at most 2,000 vintage dates (HTTP 400 otherwise), so ALFRED backfills run in windows; FRED reports a row's realtime start no earlier than the window start. A `.` value means no value in that vintage (e.g. CPI before its 1994 rebasing).
+- CFTC: the API has no release-date field; release times come from the rule and overrides in `curation.yaml` (ARCHITECTURE.md §4.5).
 - Dukascopy (if used) returns prices in thousandths, field order open, close, low, high, volume; weekend rows have near-zero volume; the current year needs monthly files; 429 throttling needs a slow, cached fetch.
 - Yahoo (if used) returns HTTP 200 JSON with `"result": null` and an error object for unknown symbols; treat that as a fetch failure.
 - The World Bank file link changes each month; the adapter must read the current link from the commodity markets page or the owner must update config.

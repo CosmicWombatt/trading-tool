@@ -6,9 +6,11 @@ import httpx
 import pytest
 from polars.testing import assert_frame_equal
 
-from tt.config import load_config
+from tt.config import Secret, Secrets, load_config
 from tt.sources.bitstamp import BitstampAdapter
+from tt.sources.cftc import CftcAdapter
 from tt.sources.coinbase import CoinbaseAdapter
+from tt.sources.fred import FredAdapter
 from tt.sources.http import FetchError, HttpClient
 from tt.sources.registry import get_adapter, get_parser, min_interval_s
 
@@ -40,6 +42,18 @@ def test_get_adapter(client: HttpClient) -> None:
     assert coinbase.name == "coinbase"
 
 
+def test_get_adapter_with_secrets(client: HttpClient) -> None:
+    secrets = Secrets(fred_api_key=Secret("0123456789abcdef0123456789abcdef"))
+    assert type(get_adapter("bitstamp", client, lambda: FETCHED_AT, secrets)) is BitstampAdapter
+    assert type(get_adapter("coinbase", client, lambda: FETCHED_AT, secrets)) is CoinbaseAdapter
+    adapter = get_adapter("fred", client, lambda: FETCHED_AT, secrets)
+    assert type(adapter) is FredAdapter
+    assert adapter.name == "fred"
+    cftc = get_adapter("cftc", client, lambda: FETCHED_AT, secrets)
+    assert type(cftc) is CftcAdapter
+    assert cftc.name == "cftc"
+
+
 def test_get_parser(client: HttpClient) -> None:
     fixture = Path(__file__).parents[1] / "fixtures/sources/bitstamp_2024-03-01_14d.json"
     content = fixture.read_bytes()
@@ -57,6 +71,8 @@ def test_get_unknown_adapter(client: HttpClient) -> None:
 def test_min_interval_s() -> None:
     assert min_interval_s("bitstamp") == {"www.bitstamp.net": 1.0}
     assert min_interval_s("coinbase") == {"api.exchange.coinbase.com": 0.5}
+    assert min_interval_s("fred") == {"api.stlouisfed.org": 0.6}
+    assert min_interval_s("cftc") == {"publicreporting.cftc.gov": 0.5}
 
 
 @pytest.mark.parametrize("source", ["bitstamp", "coinbase"])

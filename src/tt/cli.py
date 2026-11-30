@@ -1,7 +1,7 @@
 """Command-line entry point for tt."""
 
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from importlib.metadata import version
@@ -19,7 +19,8 @@ from tt.paths import find_repo_root
 from tt.sources.http import HttpClient, redact_error
 from tt.store import snapshot
 
-app = typer.Typer()
+# Tracebacks must never print local variables: they can hold revealed credentials.
+app = typer.Typer(pretty_exceptions_show_locals=False)
 data = typer.Typer(help="Fetch, build, check and inspect curated data.")
 app.add_typer(data, name="data")
 
@@ -148,6 +149,29 @@ def _date_ranges(days: list[date]) -> Iterator[tuple[date, date]]:
     yield first, last
 
 
+def _print_observations(
+    access: DataAccess, series_ids: Iterable[str], notes: dict[str, dict[str, object]]
+) -> None:
+    groups = access.observations().partition_by("series_id", as_dict=True)
+    single_source = []
+    for series_id in sorted(series_ids):
+        rows = groups.get((series_id,))
+        if rows is None:
+            typer.echo(f"{series_id}: no observations")
+            continue
+        periods = rows["period_date"]
+        early_lag = notes.get(series_id, {}).get("early_lag_days")
+        lag = "" if early_lag is None else f", early lag {early_lag} days"
+        typer.echo(
+            f"{series_id}: {periods.min()}..{periods.max()}, {periods.n_unique()} periods, "
+            f"{rows.height} vintages, {rows['estimated'].sum()} estimated{lag}"
+        )
+        if "single_source" in rows["quality"]:
+            single_source.append(series_id)
+    for series_id in single_source:
+        typer.echo(f"{series_id} single_source (no cross-check)")
+
+
 @data.command()
 def check() -> None:
     """Show the live snapshot's quality and cross-check report."""
@@ -186,6 +210,7 @@ def check() -> None:
             count = (last - first).days + 1
             typer.echo(f"{series_id} single_source: {first}..{last} ({count} days)")
 
+    _print_observations(access, config.observations, report.get("observations", {}))
     warnings = Counter(
         issue["check"] for issue in report["issues"] if issue["severity"] == "warning"
     )

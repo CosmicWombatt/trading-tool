@@ -13,7 +13,7 @@ Status: Phase 1b.1 built (BTC data store). Run commands from the repo folder wit
 | --- | --- |
 | `tt data update` | download new data and publish a fresh snapshot |
 | `tt data status` | show the live snapshot, its age and whether it is stale |
-| `tt data check` | show the quality and cross-check report |
+| `tt data check` | show the quality and cross-check report and coverage for each observation series |
 | `tt data rebuild` | rebuild the snapshot from downloaded files, without the internet |
 
 Planned: `tt setup` (first-time setup check) and `tt dashboard` (open the dashboard).
