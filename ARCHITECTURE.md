@@ -83,7 +83,7 @@ trading-tool/
 
 ### 4.1 Source investigation (Phase 1a)
 
-Before any adapter is built for a core series, `docs/sources.md` records for each candidate: coverage (first date, gaps), unattended access (a scripted request from WSL returns data, not a browser check or login page), storage rights (licence allows local storage for personal use), price type and close time, and a fallback. Candidates to evaluate include Bitstamp, Coinbase, Binance (BTC); Stooq, Tiingo (spot/forex and ETFs), Yahoo Finance, futures continuations (metals); FRED `DEXUSAL` (AUD/USD); Stooq, Yahoo, ASX-listed ETFs (ASX 200); World Bank Pink Sheet (monthly context). Stooq's gold CSV has been reported to return a browser verification page, so it is not assumed to work.
+Before any adapter is built for a core series, `docs/sources.md` records for each candidate: coverage (first date, gaps), unattended access (a scripted request from WSL returns data, not a browser check or login page), storage rights (licence allows local storage for personal use), price type and close time, and a fallback. Candidates to evaluate include Bitstamp, Coinbase, Binance (BTC); Stooq, Tiingo (spot/forex and ETFs), Yahoo Finance, futures continuations (metals); FRED `DEXUSAL` (AUD/USD); Stooq, Yahoo, ASX-listed ETFs (ASX 200); World Bank Pink Sheet (monthly context). Results, including rejected candidates and the open metals and ASX 200 gap, are in `docs/sources.md`; the `tiingo` source in the example below is illustrative only (Tiingo's free tier forbids storage).
 
 ### 4.2 Instruments and series types
 
