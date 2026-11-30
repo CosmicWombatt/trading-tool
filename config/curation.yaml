@@ -5,3 +5,7 @@ bar_delay_minutes:        # available_at = bar_end + delay, per source
 cross_check:
   close_pct: 0.005        # aligned closes agree within 0.5% (PRD §8)
   min_overlap: 250        # below this: insufficient_overlap, single_source (FR-D4)
+  min_share: 0.99         # share of aligned closes within close_pct for a pair to pass (PRD §7 1b)
+quality:
+  jump_pct:
+    BTC: 0.25             # daily close-to-close move above this is a warning

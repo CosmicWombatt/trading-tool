@@ -38,6 +38,8 @@ def test_load_real_config() -> None:
     assert config.curation.bar_delay_minutes == {"bitstamp": 5, "coinbase": 5}
     assert config.curation.cross_check_close_pct == 0.005
     assert config.curation.cross_check_min_overlap == 250
+    assert config.curation.cross_check_min_share == 0.99
+    assert config.curation.jump_pct == {"BTC": 0.25}
     assert config.settings.holdout_start == date(2022, 1, 1)
     assert config.settings.holdout_end == date(2025, 12, 31)
     assert config.settings.stale_after_hours == 36
@@ -139,7 +141,7 @@ def test_curation_hash_ignores_comments_and_order(config_root: Path) -> None:
     path = config_root / "config" / "curation.yaml"
     original_hash = content_hash(path)
     parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
-    reordered = {key: parsed[key] for key in ("cross_check", "bar_delay_minutes")}
+    reordered = {key: parsed[key] for key in reversed(parsed)}
     path.write_text("# A comment\n" + yaml.safe_dump(reordered, sort_keys=False), encoding="utf-8")
     assert content_hash(path) == original_hash
     replace_config(config_root, "curation.yaml", "bitstamp: 5", "bitstamp: 6")

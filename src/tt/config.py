@@ -55,6 +55,8 @@ class Curation:
     bar_delay_minutes: dict[str, int]
     cross_check_close_pct: float
     cross_check_min_overlap: int
+    cross_check_min_share: float
+    jump_pct: dict[str, float]
 
 
 @dataclass(frozen=True)
@@ -156,6 +158,11 @@ class _ConfigFile:
         if not text.strip():
             raise self.error(key, "expected nonempty text")
         return text
+
+    def number(self, value: object, key: str) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise self.error(key, "expected a number")
+        return float(value)
 
     def date(self, value: object, key: str) -> date:
         if isinstance(value, date) and not isinstance(value, datetime):
@@ -270,18 +277,22 @@ def _load_curation(path: Path) -> Curation:
     file = _ConfigFile(path)
     delays = file.mapping(file.data.get("bar_delay_minutes"), "bar_delay_minutes")
     cross_check = file.mapping(file.data.get("cross_check"), "cross_check")
-    close_pct = cross_check.get("close_pct")
-    if isinstance(close_pct, bool) or not isinstance(close_pct, (int, float)):
-        raise file.error("cross_check.close_pct", "expected a number")
+    quality = file.mapping(file.data.get("quality"), "quality")
+    jumps = file.mapping(quality.get("jump_pct"), "quality.jump_pct")
     return Curation(
         bar_delay_minutes={
             source: file.expect(delay, int, f"bar_delay_minutes.{source}")
             for source, delay in delays.items()
         },
-        cross_check_close_pct=float(close_pct),
+        cross_check_close_pct=file.number(cross_check.get("close_pct"), "cross_check.close_pct"),
         cross_check_min_overlap=file.expect(
             cross_check.get("min_overlap"), int, "cross_check.min_overlap"
         ),
+        cross_check_min_share=file.number(cross_check.get("min_share"), "cross_check.min_share"),
+        jump_pct={
+            instrument: file.number(jump, f"quality.jump_pct.{instrument}")
+            for instrument, jump in jumps.items()
+        },
     )
 
 
