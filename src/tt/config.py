@@ -56,6 +56,7 @@ class ObservationSeries:
     units: str
     dataset: str | None
     fields: dict[str, str]
+    alfred: bool = True
 
 
 @dataclass(frozen=True)
@@ -305,6 +306,8 @@ def _load_observation(file: _ConfigFile, series_id: str, value: object) -> Obser
     frequency = file.string(data.get("frequency"), f"{key}.frequency")
     if frequency not in OBSERVATION_FREQUENCIES:
         raise file.error(f"{key}.frequency", f"unknown frequency {frequency!r}")
+    if source != "fred" and "alfred" in data:
+        raise file.error(f"{key}.alfred", "only allowed for FRED observations")
 
     dataset = None
     fields: dict[str, str] = {}
@@ -331,6 +334,7 @@ def _load_observation(file: _ConfigFile, series_id: str, value: object) -> Obser
         units=file.string(data.get("units"), f"{key}.units"),
         dataset=dataset,
         fields=fields,
+        alfred=file.expect(data.get("alfred", True), bool, f"{key}.alfred"),
     )
 
 

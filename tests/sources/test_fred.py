@@ -6,12 +6,13 @@ from pathlib import Path
 import httpx
 import pytest
 
-from tt.config import ObservationSeries, Secret, Secrets
+from tt.config import ObservationSeries, Secret, Secrets, load_config
 from tt.sources.base import OBSERVATIONS_RAW_SCHEMA, ParseError
 from tt.sources.fred import FredAdapter
 from tt.sources.http import FetchError, HttpClient
 
-FIXTURES = Path(__file__).parents[1] / "fixtures/handchecked"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+FIXTURES = REPO_ROOT / "tests/fixtures/handchecked"
 FETCHED_AT = datetime(2026, 11, 30, 1, 0, tzinfo=UTC)
 API_KEY = "0123456789abcdef0123456789abcdef"
 SECRETS = Secrets(fred_api_key=Secret(API_KEY))
@@ -265,6 +266,50 @@ def test_incremental_lookback(
     adapter = make_adapter(handler, SECRETS)
     assert len(adapter.fetch(series, date(2026, 11, 20), date(2026, 11, 30))) == 1
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("start", "lookback"),
+    [
+        pytest.param(None, {}, id="backfill"),
+        pytest.param(date(2026, 11, 30), {"observation_start": "2026-09-01"}, id="incremental"),
+    ],
+)
+def test_spx_fetches_current_observations_only(
+    make_adapter: AdapterFactory, start: date | None, lookback: dict[str, str]
+) -> None:
+    series = load_config(REPO_ROOT).observations["SPX.spot.fred"]
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert request.url.path == "/fred/series/observations"
+        assert dict(request.url.params) == {
+            "series_id": "SP500",
+            "api_key": API_KEY,
+            "file_type": "json",
+            "limit": "100000",
+            "offset": "0",
+            **lookback,
+        }
+        return httpx.Response(
+            200,
+            json={
+                "count": 1,
+                "observations": [
+                    {
+                        "date": "2016-12-01",
+                        "realtime_start": "2026-11-30",
+                        "realtime_end": "2026-11-30",
+                        "value": "2191.08",
+                    }
+                ],
+            },
+        )
+
+    payloads = make_adapter(handler, SECRETS).fetch(series, start, date(2026, 11, 30))
+
+    assert len(requests) == len(payloads) == 1
 
 
 def test_http_error_redacts_key(

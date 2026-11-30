@@ -177,16 +177,18 @@ def _fred_observations(
     first_seen = {key: min(vintages) for key, vintages in by_period.items()}
     first_vintage = min(first_seen.values())
     period_ends = {period: _period_end(period, series.frequency) for _, period in by_period}
-    early_lag_days = max(
-        (
-            (seen - period_ends[period]).days
-            for (field, period), seen in first_seen.items()
-            if period >= first_vintage
-            and (seen - first_vintage).days <= releases.fred_early_window_days
-            and by_period[field, period][seen] is not None
-        ),
-        default=None,
-    )
+    early_lag_days: int | None = 0
+    if series.alfred:
+        early_lag_days = max(
+            (
+                (seen - period_ends[period]).days
+                for (field, period), seen in first_seen.items()
+                if period >= first_vintage
+                and (seen - first_vintage).days <= releases.fred_early_window_days
+                and by_period[field, period][seen] is not None
+            ),
+            default=None,
+        )
 
     rows: list[_Observation] = []
     for (field, period), vintages in by_period.items():
@@ -194,14 +196,20 @@ def _fred_observations(
         seen = first_seen[field, period]
         for value, repeats in groupby(sorted(vintages.items()), key=itemgetter(1)):
             vintage, _ = next(repeats)
-            estimated = vintage == seen and period < first_vintage
+            estimated = vintage == seen and (not series.alfred or period < first_vintage)
             release_date = vintage
             if estimated and early_lag_days is not None:
                 release_date = min(seen, end + timedelta(days=early_lag_days))
             available_at = fred_available_at(series.id, release_date, releases)
             rows.append((field, period, end, vintage, value, available_at, estimated))
 
-    return rows, {"first_vintage": first_vintage.isoformat(), "early_lag_days": early_lag_days}
+    notes: dict[str, object] = {
+        "first_vintage": first_vintage.isoformat(),
+        "early_lag_days": early_lag_days,
+    }
+    if not series.alfred:
+        notes["alfred"] = False
+    return rows, notes
 
 
 def _cftc_observations(

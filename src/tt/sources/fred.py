@@ -1,4 +1,4 @@
-"""FRED observations with ALFRED vintages."""
+"""FRED observations with ALFRED vintages where available."""
 
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
@@ -107,25 +107,28 @@ class FredAdapter:
             "file_type": "json",
         }
 
-        if start is None:
-            starts = self._vintage_dates(params)[::_VINTAGES_PER_WINDOW]
-        else:
-            starts = [start]
+        if start is not None:
             # BLS revises five calendar years of seasonally adjusted data each February.
-            if series.frequency == "monthly":
+            if series.alfred and series.frequency == "monthly":
                 observation_start = date(start.year - 6, 1, 1)
             else:
                 observation_start = start - timedelta(days=90)
             params["observation_start"] = observation_start.isoformat()
-        ends = [next_start - timedelta(days=1) for next_start in starts[1:]] + [date.max]
+
+        windows: list[_Params] = [{}]
+        if series.alfred:
+            starts = (
+                self._vintage_dates(params)[::_VINTAGES_PER_WINDOW] if start is None else [start]
+            )
+            ends = [next_start - timedelta(days=1) for next_start in starts[1:]] + [date.max]
+            windows = [
+                {"realtime_start": window_start.isoformat(), "realtime_end": window_end.isoformat()}
+                for window_start, window_end in zip(starts, ends, strict=True)
+            ]
 
         payloads: list[RawPayload] = []
-        for window_start, window_end in zip(starts, ends, strict=True):
-            window_params = params | {
-                "realtime_start": window_start.isoformat(),
-                "realtime_end": window_end.isoformat(),
-                "limit": _OBSERVATION_PAGE_SIZE,
-            }
+        for window in windows:
+            window_params = params | window | {"limit": _OBSERVATION_PAGE_SIZE}
             offset = 0
             while True:
                 response = self._client.get(

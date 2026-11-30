@@ -23,6 +23,7 @@ FIXTURES = REPO / "tests/fixtures/handchecked"
 CPI = "US.macro.CPIAUCSL"
 DGS10 = "US.macro.DGS10"
 GOLD = "XAU.positioning.cftc"
+SPX = "SPX.spot.fred"
 FETCHED_AT = datetime(2026, 11, 30, 1, tzinfo=UTC)
 REPORT_DATE = "report_date_as_yyyy_mm_dd"
 
@@ -94,12 +95,65 @@ def cpi(config: Config, cpi_raw: tuple[ParsedRaw, ParsedRaw]) -> CuratedObservat
     return curate_observations(config.observations[CPI], config, cpi_raw)
 
 
+@pytest.fixture
+def spx_raw() -> ParsedRaw:
+    return _fred_raw(
+        ("2016-12-01", "2026-11-30", "2191.08"),
+        ("2026-11-27", "2026-11-30", "7297.49"),
+        fetched_at=_utc("2026-11-30", "12:00"),
+    )
+
+
 def _period(frame: pl.DataFrame, day: str, field: str = "value") -> pl.DataFrame:
     return frame.filter(pl.col("period_date") == date.fromisoformat(day), pl.col("field") == field)
 
 
 def _vintages(frame: pl.DataFrame) -> list[tuple[object, ...]]:
     return frame.select("vintage", "value", "available_at", "estimated").rows()
+
+
+def test_spx_first_values_are_estimated_from_period_end(config: Config, spx_raw: ParsedRaw) -> None:
+    result = curate_observations(config.observations[SPX], config, [spx_raw])
+
+    assert result.frame.height == 2
+    assert _vintages(_period(result.frame, "2016-12-01")) == [
+        (date(2026, 11, 30), 2191.08, _utc("2016-12-02", "05:00"), True),
+    ]
+    assert _vintages(_period(result.frame, "2026-11-27")) == [
+        (date(2026, 11, 30), 7297.49, _utc("2026-11-28", "05:00"), True),
+    ]
+    assert result.notes == {"first_vintage": "2026-11-30", "early_lag_days": 0, "alfred": False}
+
+
+@pytest.mark.parametrize(
+    ("value", "later_vintages"),
+    [
+        pytest.param(
+            "7298.00",
+            [(date(2026, 12, 2), 7298.0, _utc("2026-12-03", "05:00"), False)],
+            id="changed",
+        ),
+        pytest.param("7297.49", [], id="unchanged"),
+    ],
+)
+def test_spx_later_fetch(
+    config: Config, spx_raw: ParsedRaw, value: str, later_vintages: list[tuple[object, ...]]
+) -> None:
+    later = _fred_raw(
+        ("2026-11-27", "2026-12-02", value),
+        ("2026-11-30", "2026-12-02", "7300.00"),
+        fetched_at=_utc("2026-12-03", "12:00"),
+    )
+    result = curate_observations(config.observations[SPX], config, [spx_raw, later])
+
+    assert result.frame.height == 3 + len(later_vintages)
+    assert _vintages(_period(result.frame, "2026-11-27")) == [
+        (date(2026, 11, 30), 7297.49, _utc("2026-11-28", "05:00"), True),
+        *later_vintages,
+    ]
+    assert _vintages(_period(result.frame, "2026-11-30")) == [
+        (date(2026, 12, 2), 7300.0, _utc("2026-12-01", "05:00"), True),
+    ]
 
 
 def test_cpi_schema_and_notes(cpi: CuratedObservations) -> None:

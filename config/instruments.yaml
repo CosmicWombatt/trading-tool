@@ -36,7 +36,7 @@ instruments:
 # Public Reporting dataset id, and fields maps curated field names to the report's columns.
 observations:
   AUDUSD.spot.fred:          { source: fred, symbol: DEXUSAL,   frequency: daily,   units: USD per AUD }
-  SPX.spot.fred:             { source: fred, symbol: SP500,     frequency: daily,   units: index }
+  SPX.spot.fred:             { source: fred, symbol: SP500,     frequency: daily,   units: index, alfred: false }
   NDX.spot.fred:             { source: fred, symbol: NASDAQ100, frequency: daily,   units: index }
   COPPER.monthly_context.fred: { source: fred, symbol: PCOPPUSDM, frequency: monthly, units: USD per metric ton }
   US.macro.DGS10:            { source: fred, symbol: DGS10,     frequency: daily,   units: percent }

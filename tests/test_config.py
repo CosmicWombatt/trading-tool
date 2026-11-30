@@ -215,6 +215,15 @@ def test_load_real_observations_and_releases() -> None:
     assert len(config.curation.releases.cftc.overrides) == 22
 
 
+def test_only_spx_has_alfred_disabled() -> None:
+    observations = load_config(REPO_ROOT).observations
+
+    assert observations["SPX.spot.fred"].alfred is False
+    assert all(
+        series.alfred is True for key, series in observations.items() if key != "SPX.spot.fred"
+    )
+
+
 def test_load_without_observations_or_releases(config_root: Path) -> None:
     for filename, section in (("instruments.yaml", "observations"), ("curation.yaml", "releases")):
         path = config_root / "config" / filename
@@ -245,6 +254,16 @@ def test_load_without_observations_or_releases(config_root: Path) -> None:
             "AUDUSD.spot.fred.dataset",
         ),
         ("    fields: *disaggregated", "    fields: {}", "XAG.positioning.cftc.fields"),
+        (
+            "    source: cftc",
+            "    source: cftc\n    alfred: false",
+            "observations.XAU.positioning.cftc.alfred",
+        ),
+        (
+            "source: fred, symbol: DEXUSAL",
+            'source: fred, alfred: "no", symbol: DEXUSAL',
+            "observations.AUDUSD.spot.fred.alfred",
+        ),
     ],
     ids=[
         "unknown-type",
@@ -255,6 +274,8 @@ def test_load_without_observations_or_releases(config_root: Path) -> None:
         "unknown-frequency",
         "fred-with-dataset",
         "empty-cftc-fields",
+        "alfred-on-cftc",
+        "non-boolean-alfred",
     ],
 )
 def test_invalid_observation_config(config_root: Path, old: str, new: str, key: str) -> None:
