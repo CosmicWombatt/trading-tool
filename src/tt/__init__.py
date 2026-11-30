@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from tt!")
+"""Personal market analysis tools."""

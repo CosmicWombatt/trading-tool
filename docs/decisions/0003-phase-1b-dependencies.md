@@ -7,7 +7,7 @@ New runtime dependencies beyond the stack in decision 0001:
 - **PyYAML**: reads the YAML config files (`config/*.yaml`). The standard library has no YAML parser.
 - **httpx**: HTTP client for source adapters. Its built-in `MockTransport` lets tests run without the network and without an extra mocking library.
 
-Dev dependencies: pytest, hypothesis, ruff, pyright (already in the stack), and types-PyYAML (type stubs so pyright can check YAML code).
+Dev dependencies: pytest, hypothesis, ruff, pyright (already in the stack), and types-PyYAML (type stubs so pyright can check YAML code). Pyright is installed with its `nodejs` extra, a pinned Node LTS from PyPI, because the Node v26 on the dev machine crashes pyright.
 
 Data-store calls recorded in ARCHITECTURE.md §4.4–4.6:
 
