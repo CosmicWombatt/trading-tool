@@ -121,11 +121,11 @@ Series of different types are never compared, substituted or forward-filled into
 ```python
 class SourceAdapter(Protocol):
     name: str
-    def fetch(self, series_id: str, start: date, end: date) -> RawPayload: ...
-    def parse(self, payload: RawPayload) -> pl.DataFrame: ...
+    def fetch(self, series: Series, start: date, end: date) -> list[RawPayload]: ...  # one payload per HTTP response
+    def parse(self, content: bytes) -> pl.DataFrame: ...                           # pure; no clock, no network
 ```
 
-Adapters only fetch and parse. Rate limits, retries and credential redaction live in a shared HTTP helper. A response that is HTML when CSV/JSON was expected is a fetch failure, not data.
+Each adapter lives in `src/tt/sources/<name>.py` and exposes `ADAPTER`; the source name in config selects the module, so adding a source touches one file plus config (FR-D1). Adapters only fetch and parse. Rate limits, retries and credential redaction live in a shared HTTP helper. A response that is HTML when CSV/JSON was expected is a fetch failure, not data.
 
 ### 4.4 Raw files and manifest
 
