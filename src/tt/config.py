@@ -56,6 +56,7 @@ class Curation:
     cross_check_close_pct: float
     cross_check_min_overlap: int
     cross_check_min_share: float
+    cross_check_start: date | None
     jump_pct: dict[str, float]
 
 
@@ -289,6 +290,11 @@ def _load_curation(path: Path) -> Curation:
             cross_check.get("min_overlap"), int, "cross_check.min_overlap"
         ),
         cross_check_min_share=file.number(cross_check.get("min_share"), "cross_check.min_share"),
+        cross_check_start=(
+            None
+            if cross_check.get("start") is None
+            else file.date(cross_check.get("start"), "cross_check.start")
+        ),
         jump_pct={
             instrument: file.number(jump, f"quality.jump_pct.{instrument}")
             for instrument, jump in jumps.items()

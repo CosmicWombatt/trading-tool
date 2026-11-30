@@ -175,7 +175,7 @@ A refresh fetches, builds into `data/curated/_staging/<id>/`, runs quality check
 
 ### 4.8 Quality checks and cross-checks
 
-`tt data check`: gaps vs calendar, duplicates, non-positive prices, moves above a per-asset threshold, staleness, and aligned cross-checks. A cross-check pair must match series type, price type, currency and units; closes are joined on `bar_end` after converting to UTC. With fewer than `curation.cross_check.min_overlap` (default 250) joined observations the result is `insufficient_overlap` and the series is marked `single_source`. Otherwise the share of observations within `curation.cross_check.close_pct` (default 0.5%) is reported, with exceptions listed. Exit code is non-zero on blocking issues.
+`tt data check`: gaps vs calendar, duplicates, non-positive prices, moves above a per-asset threshold, staleness, and aligned cross-checks. A cross-check pair must match series type, price type, currency and units; closes are joined on `bar_end` after converting to UTC. With fewer than `curation.cross_check.min_overlap` (default 250) joined observations the result is `insufficient_overlap` and the series is marked `single_source`. Otherwise the share of observations within `curation.cross_check.close_pct` (default 0.5%) is reported, with exceptions listed. Only days on or after `curation.cross_check.start` (if set) are compared; earlier days are `single_source`. Exit code is non-zero on blocking issues.
 
 ## 5. Chartbook and scenarios
 

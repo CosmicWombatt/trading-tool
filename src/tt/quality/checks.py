@@ -207,8 +207,17 @@ def run_checks(bars: pl.DataFrame, config: Config, as_of: datetime) -> QualityRe
             paired.update((left, right))
             left_daily = daily_by_series.get(left, empty)
             right_daily = daily_by_series.get(right, empty)
-            aligned = left_daily.select("bar_end", left_close="close").join(
-                right_daily.select("bar_end", right_close="close"), on="bar_end", how="inner"
+            # Days before the configured start are not compared and stay single_source.
+            since = config.curation.cross_check_start
+            in_window = pl.lit(True) if since is None else pl.col("label_date") >= since
+            aligned = (
+                left_daily.filter(in_window)
+                .select("bar_end", left_close="close")
+                .join(
+                    right_daily.filter(in_window).select("bar_end", right_close="close"),
+                    on="bar_end",
+                    how="inner",
+                )
             )
             result = _cross_check(left, right, aligned, config.curation)
             cross_checks.append(result)

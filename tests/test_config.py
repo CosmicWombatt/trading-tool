@@ -39,6 +39,7 @@ def test_load_real_config() -> None:
     assert config.curation.cross_check_close_pct == 0.005
     assert config.curation.cross_check_min_overlap == 250
     assert config.curation.cross_check_min_share == 0.99
+    assert config.curation.cross_check_start == date(2018, 1, 1)
     assert config.curation.jump_pct == {"BTC": 0.25}
     assert config.settings.holdout_start == date(2022, 1, 1)
     assert config.settings.holdout_end == date(2025, 12, 31)

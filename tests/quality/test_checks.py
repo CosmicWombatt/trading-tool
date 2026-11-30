@@ -280,3 +280,28 @@ def test_checks_are_pure(config: Config) -> None:
     assert_frame_equal(bars, before, check_exact=True)
     assert_frame_equal(first.bars.drop("quality"), before.drop("quality"), check_exact=True)
     assert not first.bars["quality"].equals(before["quality"])
+
+
+def test_cross_check_start_excludes_earlier_days(config: Config) -> None:
+    # Closes differ by 10% in early January; comparison starts on 2023-03-01.
+    closes = {index: 110.0 for index in range(4)}
+    bars = pl.concat(
+        [
+            _synthetic(config, LEFT, days=400, closes=closes),
+            _synthetic(config, RIGHT, days=400),
+        ]
+    )
+    curation = replace(config.curation, cross_check_start=date(2023, 3, 1))
+    report = run_checks(bars, replace(config, curation=curation), AS_OF)
+    (pair,) = report.cross_checks
+    daily = _quality(report, "1d")
+    monthly = _quality(report, "1M", series_id=LEFT)
+    march = datetime(2023, 3, 1, tzinfo=UTC)
+
+    assert (pair.status, pair.n_overlap, pair.n_within, pair.exceptions) == ("ok", 341, 341, [])
+    assert daily.filter(pl.col("bar_start") < march)["quality"].unique().to_list() == [
+        "single_source"
+    ]
+    assert daily.filter(pl.col("bar_start") < march).height == 2 * 59
+    assert daily.filter(pl.col("bar_start") >= march)["quality"].unique().to_list() == ["ok"]
+    assert monthly.filter(pl.col("bar_start") == START)["quality"].item() == "single_source"

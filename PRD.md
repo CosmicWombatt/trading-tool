@@ -168,7 +168,7 @@ Each milestone below is one branch and pull request.
 
 - [ ] `tt data update` fetches the BTC series and publishes a snapshot atomically; a forced failure mid-refresh leaves the previous snapshot in use and marked stale.
 - [ ] `tt data rebuild` twice gives byte-identical output and the same snapshot id; changing a lag rule changes the snapshot id.
-- [ ] The Bitstamp/Coinbase cross-check reports the share of aligned closes within tolerance (at least 99% required) with exceptions listed; BTC before the Coinbase start is reported as single-source.
+- [ ] The Bitstamp/Coinbase cross-check, from 2018-01-01, reports the share of aligned closes within tolerance (at least 99% required) with exceptions listed; BTC before 2018 is reported as single-source.
 - [ ] Hand-checked fixture passes: BTC daily and weekly bars over a weekend.
 
 **1b.2. Macro and positioning.** FRED/ALFRED adapter (macro, AUD/USD, intermarket series on FRED), CFTC adapter, US federal holiday calendar and release schedules. Done when:
@@ -233,4 +233,5 @@ Each addition starts from a stated question and goes through the same validation
 - Camel Finance and Severino workflows are specified from the review and public material; the owner to confirm they match how he reads them.
 - Cross-check tolerance default 0.5% on aligned closes.
 - Phase 1b split into milestones 1b.1–1b.3 (owner, 2026-11-30). Before a FRED series' first ALFRED vintage, `available_at` defaults to the longest release lag seen in that series' early vintages, flagged as estimated (to confirm in 1b.2). Gold and silver daily bar boundaries and the Coin Metrics licence are decided in 1b.3.
+- BTC cross-check window (owner, 2026-11-30): the first real run (snapshot `be08c789…`) found Bitstamp and Coinbase closes within 0.5% on 92.99% of 4,151 days. The misses are 2015–2017, when the exchanges genuinely traded apart (2017: 61% within). From 2018 the share is 99.69%. The cross-check therefore runs from 2018-01-01 (`curation.yaml` `cross_check.start`); earlier BTC days are single-source.
 - Resolved 2026-11-29: development and running happen locally on Windows, in WSL (Ubuntu) via VS Code; Codex and Claude Code run there.
