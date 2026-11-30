@@ -1,6 +1,6 @@
 # Trading Tool — Architecture
 
-Status: v0.3, 2026-11-29 (revised after external review of v0.2). Read with PRD.md. Phases 1–3 are specified in detail; later phases are outlined and will be refined when reached.
+Status: v0.3.1, 2026-11-30 (Phase 1b design calls in §4; v0.3 revised after external review of v0.2). Read with PRD.md. Phases 1–3 are specified in detail; later phases are outlined and will be refined when reached.
 
 ## 1. Overview
 
@@ -28,6 +28,8 @@ Every read of curated data goes through a data-access object that carries a mode
 | Dashboard | Streamlit |
 | Notebooks | marimo |
 | Validation of data frames | pandera |
+| Config files | PyYAML (`docs/decisions/0003`) |
+| HTTP client | httpx; tests use its built-in mock transport (`docs/decisions/0003`) |
 | Quality | pytest, hypothesis (property tests), ruff, pyright |
 | CLI | Typer |
 | AI access | MCP Python SDK |
@@ -48,7 +50,8 @@ trading-tool/
 ├── .env.example
 ├── config/
 │   ├── instruments.yaml      # assets, series types, sources, calendars, fill instruments
-│   ├── curation.yaml         # lag rules, release exceptions, alignment rules (part of snapshot id)
+│   ├── curation.yaml         # lag rules, release exceptions, alignment rules, quality and cross-check thresholds (part of snapshot id)
+│   ├── calendars/            # explicit holiday date lists per calendar (part of snapshot id)
 │   ├── settings.yaml         # holdout window, tolerances, costs, verdict thresholds
 │   └── families/             # one YAML per hypothesis family
 ├── docs/
@@ -128,6 +131,8 @@ Adapters only fetch and parse. Rate limits, retries and credential redaction liv
 
 `data/raw/{source}/{series_id}/{fetched_at_utc}.{ext}`, stored as received and never modified. `raw_manifest` row: source, series_id, fetched_at, sha256, bytes, `request_url_redacted` (query parameters such as `api_key`, `token`, `key` replaced with `***`), status. Raw keys are never written anywhere; a test fetches through a mocked FRED endpoint and greps the manifest and logs for the key.
 
+The manifest is the `raw_manifest` table in `data/tt.duckdb`. Only successful payloads are written under `data/raw/`; a failed fetch is a manifest row with status `error` and no file. Curation reads the raw files found on disk for the configured series, so a rebuild needs no network and no manifest.
+
 ### 4.5 Curated schema
 
 `bars` (price series):
@@ -142,15 +147,22 @@ Adapters only fetch and parse. Rate limits, retries and credential redaction liv
 | available_at | UTC time the completed bar is knowable (bar_end + source delay) |
 | quality | `ok`, `low`, `single_source`, `cross_check_fail` |
 
+Curated bars are completed bars only: a bar whose `bar_end` is after the fetch time of the payload it came from is dropped. Weekly and monthly bars are built from the series' own daily bars once their period has ended. When several raw files cover the same bar or observation, the one with the latest `fetched_at` wins.
+
 `observations` (non-bar series): series_id, period_date, period_end, value, available_at, vintage, quality.
 
 `available_at` comes from `config/curation.yaml`: per-source delay for bars (e.g. BTC daily: bar_end + 5 min), release schedules for macro (from ALFRED vintage dates where available), and rules for CFTC (Tuesday positions released Friday 15:30 ET, shifted to the published date when a federal holiday or delay moves it).
 
 ### 4.6 Snapshots
 
-A refresh builds into `data/curated/_staging/<id>/`, runs quality checks, then publishes by writing the new id to a temp file and renaming it over `data/curated/CURRENT` (atomic on one filesystem). If any step fails, `CURRENT` is unchanged; the dashboard and `tt data status` show the live snapshot's age and mark it stale past `settings.stale_after_hours`.
+A refresh fetches, builds into `data/curated/_staging/<id>/`, runs quality checks, then publishes by writing the new id to a temp file and renaming it over `data/curated/CURRENT` (atomic on one filesystem).
 
-`snapshot_id = sha256(canonical JSON of: sorted raw sha256 list, curation.yaml content hash, instruments.yaml content hash, curation code version)`. Changing a lag rule or alignment rule therefore changes the id. Snapshots referenced by any run or scenario are never deleted.
+- **A source that fails to fetch does not stop the refresh.** The failure is logged, the snapshot is built from the raw files already on disk, and that series is reported stale.
+- **A failure in build or a blocking check stops publication.** `CURRENT` is unchanged and the staging directory is removed.
+- **Blocking checks:** schema violations, duplicate bars or observations, non-positive prices, bars with `bar_end` after the payload's fetch time. Everything else (gaps, jumps, stale series, cross-check exceptions) is a warning and sets the `quality` column.
+- **Stale:** `tt data status` and the dashboard show the live snapshot's id and age, and mark it stale when the most recent refresh failed or the snapshot is older than `settings.stale_after_hours`. Each refresh attempt (time, outcome, error, snapshot id) is a row in `snapshot_log` in `data/tt.duckdb`.
+
+`snapshot_id = sha256(canonical JSON of: sorted raw sha256 list, content hashes of instruments.yaml, curation.yaml and every file in config/calendars/, curation code version)`. A config content hash is the sha256 of the parsed YAML as canonical JSON (sorted keys, no whitespace), so comments and key order do not change it. The curation code version is the sha256 over sorted (path, content) pairs of every `.py` file in `src/tt/sources/`, `src/tt/store/`, `src/tt/quality/` and `src/tt/calendar.py`. Changing a lag rule, alignment rule or curation code therefore changes the id. A snapshot directory holds no build time or other clock value, so rebuilding from the same inputs gives byte-identical files; publish times live in `snapshot_log`. Snapshots referenced by any run or scenario are never deleted.
 
 ### 4.7 Calendars and time alignment
 
@@ -161,7 +173,7 @@ A refresh builds into `data/curated/_staging/<id>/`, runs quality checks, then p
 
 ### 4.8 Quality checks and cross-checks
 
-`tt data check`: gaps vs calendar, duplicates, non-positive prices, moves above a per-asset threshold, staleness, and aligned cross-checks. A cross-check pair must match series type, price type, currency and units; closes are joined on `bar_end` after converting to UTC. With fewer than `settings.cross_check.min_overlap` (default 250) joined observations the result is `insufficient_overlap` and the series is marked `single_source`. Otherwise the share of observations within `settings.cross_check.close_pct` (default 0.5%) is reported, with exceptions listed. Exit code is non-zero on blocking issues.
+`tt data check`: gaps vs calendar, duplicates, non-positive prices, moves above a per-asset threshold, staleness, and aligned cross-checks. A cross-check pair must match series type, price type, currency and units; closes are joined on `bar_end` after converting to UTC. With fewer than `curation.cross_check.min_overlap` (default 250) joined observations the result is `insufficient_overlap` and the series is marked `single_source`. Otherwise the share of observations within `curation.cross_check.close_pct` (default 0.5%) is reported, with exceptions listed. Exit code is non-zero on blocking issues.
 
 ## 5. Chartbook and scenarios
 
@@ -244,6 +256,8 @@ access = DataAccess(mode="dev" | "confirm" | "live", family=None | FamilyLock)
 | `dev` | data with `available_at < holdout.start` | only bars with `bar_end < holdout.start`; an observation at t with horizon h is usable only if t + h < holdout.start | owner, Codex tests, MCP |
 | `confirm` | data up to `holdout.end` | holdout window, for one locked family, once | owner only, via `tt confirm <family>` |
 | `live` | all data | forward period only (after `holdout.end`, or after a rule's registration for the forward record); never holdout outcomes for unconfirmed families | dashboard, alerts, scenario resolution, MCP |
+
+Phase 1b ships `DataAccess` with `live` mode only, used by `tt data check` (quality checks evaluate no outcomes); `dev` and `confirm` and their guards arrive in Phase 2.
 
 `holdout.start = 2022-01-01`, `holdout.end = 2025-12-31` in `settings.yaml`; changing either is a decision note and invalidates nothing already confirmed. The guard lives in `access/`, below every caller; engine, registry replay, chartbook replay and MCP all construct a `DataAccess`. Notebooks that read Parquet files directly bypass the guard, which is why notebooks never produce evidence.
 

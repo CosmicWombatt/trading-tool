@@ -1,0 +1,29 @@
+# Assets and their series. Series ids are <INSTRUMENT>.<type>.<name>; types are never mixed (PRD §4.2).
+# Sources and choices: docs/sources.md.
+instruments:
+  BTC:
+    calendar: 24x7
+    native_bars:
+      timezone: UTC
+      day_start: "00:00"
+      week_start: monday
+    timeframes: [1d, 1w, 1M]
+    history_start: 2013-01-01
+    series:
+      BTC.spot.bitstamp:
+        type: spot
+        source: bitstamp
+        symbol: btcusd
+        price: last_trade
+        ccy: USD
+        units: BTC
+      BTC.spot.coinbase:
+        type: spot
+        source: coinbase
+        symbol: BTC-USD
+        price: last_trade
+        ccy: USD
+        units: BTC
+    cross_check:
+      - [BTC.spot.bitstamp, BTC.spot.coinbase]
+    fill_series: BTC.spot.coinbase

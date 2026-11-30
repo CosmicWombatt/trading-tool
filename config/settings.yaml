@@ -1,0 +1,5 @@
+# Settings that do not change curated data (not part of the snapshot id).
+holdout:
+  start: 2022-01-01
+  end: 2025-12-31
+stale_after_hours: 36
