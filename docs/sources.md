@@ -16,9 +16,9 @@ A source passes for a core series only when all four tests in PRD §4.3 pass:
 | Core series | Verdict | Primary | Fallback / cross-check | Series type |
 | --- | --- | --- | --- | --- |
 | BTC/USD | **Verified** | Bitstamp `btcusd` daily | Coinbase Exchange `BTC-USD` daily (cross-check from 2015-07-20) | `spot` (both); Coinbase also `tradable` for fills |
-| Gold (XAU) | **Gap: no daily source passes all four tests** | — | World Bank Pink Sheet (monthly only) | `monthly_context` only, until the owner decides (see Gaps) |
-| Silver (XAG) | **Gap: same as gold** | — | World Bank Pink Sheet (monthly only) | `monthly_context` only, until the owner decides |
-| ASX 200 | **Gap: no free source passes all four tests** | — | — | — |
+| Gold (XAU) | **Gap, resolved by owner decision** (see Gaps) | Dukascopy `XAUUSD` daily, terms risk accepted | Manual Dukascopy export; Yahoo GLD/IAU for fills; Yahoo `GC=F` context; World Bank monthly | `spot`; `tradable`; `futures`; `monthly_context` |
+| Silver (XAG) | **Gap, resolved by owner decision** | Dukascopy `XAGUSD` daily, terms risk accepted | Manual Dukascopy export; Yahoo SLV for fills; Yahoo `SI=F` context; World Bank monthly | `spot`; `tradable`; `futures`; `monthly_context` |
+| ASX 200 | **Gap, resolved by owner decision** | Yahoo `^AXJO`, terms risk accepted | Yahoo `STW.AX` (tradable) | `spot` (index); `tradable` |
 | AUD/USD | **Verified** | FRED `DEXUSAL` (Fed H.10, noon New York) | Yahoo `AUDUSD=X` fails the terms test; no compliant fallback | `spot` (daily reference rate) |
 
 | Group | Verdict | Primary | Fallback |
@@ -155,6 +155,25 @@ Every free daily source for gold, silver and the ASX 200 that works from a scrip
 | D. Monthly only | Use the World Bank Pink Sheet for metals now; no daily metals, no ASX 200 | Monthly context only | None | None | Chartbook, Brandt/Severino-style work and fills on metals impossible |
 
 Recommendation: start B now, since it is the only route to true daily spot with clean rights. Use C as the fallback for metals and the ASX 200 if consent doesn't come. Choose A only if the owner accepts the terms risk. Paid sources are excluded by the cost constraint.
+
+### Owner decision (2026-11-30)
+
+The owner accepts the terms risk of Dukascopy and Yahoo for private, personal use:
+
+| Series | Source | Type | Use |
+| --- | --- | --- | --- |
+| `XAU.spot.dukascopy`, `XAG.spot.dukascopy` | Dukascopy datafeed, throttled (about one request a minute for backfill, then one a day), raw files cached so each year is fetched once | `spot` | Analysis and charts |
+| `XAU.tradable.GLD`, `XAU.tradable.IAU`, `XAG.tradable.SLV` | Yahoo chart API | `tradable` | Simulated fills |
+| `XAU.futures.GC`, `XAG.futures.SI` | Yahoo `GC=F`, `SI=F` | `futures` | Context only (no roll rule) |
+| `ASX200.spot.yahoo`, `ASX200.tradable.STW` | Yahoo `^AXJO`, `STW.AX` | `spot` (index), `tradable` | Analysis; fills |
+
+**Backfill by hand, then update from another provider?** Yes, the pipeline can do that. But the two parts must be the same series from the same vendor. If the Dukascopy history were followed by Yahoo updates, the series would change type (spot to ETF or futures), close time (UTC midnight to New York close) and level (futures basis, ETF fees) at the join. Charts and signals would see a false jump there. So:
+
+- **Preferred:** Dukascopy for both history and updates. Its throttling hits bursts, and a daily update is one small request.
+- **If scripted Dukascopy access is blocked:** the owner exports the same Dukascopy daily data by hand from its website into an inbox folder (manual drop). This works for the backlog and for catch-ups.
+- **Joining two vendors** is a splice. It becomes its own series id (e.g. `XAU.spot.spliced`) with a recorded join date and alignment rule, and is never presented as the original.
+
+Cross-checks: none of these pairs is like for like (spot vs ETF vs futures), so the metals and ASX 200 are flagged `single_source` (FR-D4).
 
 ## Notes for Phase 1b adapters
 
