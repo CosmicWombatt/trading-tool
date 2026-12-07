@@ -1,14 +1,30 @@
-"""Calculate observation release timestamps from configured schedules."""
+"""Calculate session and release timestamps from configured schedules."""
 
 from collections.abc import Set
 from datetime import UTC, date, datetime, time, timedelta
 
-from tt.config import Config, Releases
+from tt.config import Config, Releases, Session
 
 ONE_DAY = timedelta(days=1)
 
 
-def _check_coverage(day: date, calendar_from: date | None, through: date | None) -> None:
+def session_bounds(day: date, session: Session) -> tuple[datetime, datetime]:
+    """Return UTC bounds for the session labelled with the given local trading date."""
+    first = day
+    last = day
+    close = session.close
+    if close is None:
+        last += ONE_DAY
+        close = time.min
+    elif session.open >= close:
+        first -= ONE_DAY
+    return (
+        datetime.combine(first, session.open, session.timezone).astimezone(UTC),
+        datetime.combine(last, close, session.timezone).astimezone(UTC),
+    )
+
+
+def check_coverage(day: date, calendar_from: date | None, through: date | None) -> None:
     if calendar_from is not None and day < calendar_from:
         raise ValueError(f"{day} is before calendar coverage from {calendar_from}")
     if through is not None and day > through:
@@ -26,10 +42,10 @@ def nth_business_day_after(
     """Count weekdays after day, excluding holidays and requiring calendar coverage."""
     if n < 1:
         raise ValueError("n must be at least 1")
-    _check_coverage(day, calendar_from, through)
+    check_coverage(day, calendar_from, through)
     while n:
         day += ONE_DAY
-        _check_coverage(day, calendar_from, through)
+        check_coverage(day, calendar_from, through)
         if day.weekday() < 5 and day not in holidays:
             n -= 1
     return day
@@ -44,7 +60,7 @@ def cftc_available_at(position: date, dataset: str, config: Config) -> tuple[dat
     holidays = config.calendars[cftc.calendar]
     calendar_from = config.calendar_from[cftc.calendar]
     through = config.calendar_through[cftc.calendar]
-    _check_coverage(position, calendar_from, through)
+    check_coverage(position, calendar_from, through)
     override = next((rule for rule in cftc.overrides if rule.first <= position <= rule.last), None)
     estimated = False
     if override is not None and override.exact is not None:
@@ -62,7 +78,7 @@ def cftc_available_at(position: date, dataset: str, config: Config) -> tuple[dat
         release_day = max(release_day, backfill.not_before)
         estimated = True
 
-    _check_coverage(release_day, calendar_from, through)
+    check_coverage(release_day, calendar_from, through)
     available_at = datetime.combine(release_day, cftc.time, releases.timezone).astimezone(UTC)
     return available_at, estimated
 

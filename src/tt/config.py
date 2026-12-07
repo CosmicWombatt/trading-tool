@@ -20,6 +20,8 @@ from yaml.nodes import ScalarNode
 SERIES_TYPES = frozenset({"spot", "benchmark", "tradable", "futures", "monthly_context"})
 OBSERVATION_TYPES = SERIES_TYPES | {"macro", "positioning"}
 OBSERVATION_FREQUENCIES = frozenset({"daily", "weekly", "monthly"})
+_WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_BUSINESS_DAYS = frozenset(range(5))
 
 
 class ConfigError(ValueError):
@@ -27,10 +29,21 @@ class ConfigError(ValueError):
 
 
 @dataclass(frozen=True)
-class NativeBars:
-    timezone: str
-    day_start: str
-    week_start: str
+class Session:
+    timezone: ZoneInfo
+    open: time
+    close: time | None  # None denotes 24:00, midnight at the end of the trading date.
+
+
+@dataclass(frozen=True)
+class BarCalendar:
+    holidays: frozenset[date]
+    weekdays: frozenset[int]
+    first: date | None = None
+    through: date | None = None
+
+    def expects(self, day: date) -> bool:
+        return day.weekday() in self.weekdays and day not in self.holidays
 
 
 @dataclass(frozen=True)
@@ -43,6 +56,9 @@ class Series:
     price: str
     ccy: str
     units: str
+    calendar: str
+    session: Session
+    weekend: str
 
 
 @dataclass(frozen=True)
@@ -63,7 +79,7 @@ class ObservationSeries:
 class Instrument:
     id: str
     calendar: str
-    native_bars: NativeBars
+    session: Session
     timeframes: tuple[str, ...]
     history_start: date | None
     series: dict[str, Series]
@@ -130,6 +146,15 @@ class Config:
     observations: dict[str, ObservationSeries] = dataclass_field(default_factory=dict)
     calendar_through: dict[str, date | None] = dataclass_field(default_factory=dict)
     calendar_from: dict[str, date | None] = dataclass_field(default_factory=dict)
+    calendar_weekdays: dict[str, frozenset[int]] = dataclass_field(default_factory=dict)
+
+    def bar_calendar(self, name: str) -> BarCalendar:
+        return BarCalendar(
+            self.calendars[name],
+            self.calendar_weekdays.get(name, _BUSINESS_DAYS),
+            self.calendar_from.get(name),
+            self.calendar_through.get(name),
+        )
 
 
 @dataclass(frozen=True, repr=False)
@@ -240,6 +265,13 @@ class _ConfigFile:
                 pass
         raise self.error(key, "expected a time in HH:MM format")
 
+    def timezone(self, value: object, key: str) -> ZoneInfo:
+        name = self.string(value, key)
+        try:
+            return ZoneInfo(name)
+        except (ValueError, ZoneInfoNotFoundError) as error:
+            raise self.error(key, f"unknown timezone {name!r}") from error
+
     def positive_int(self, value: object, key: str) -> int:
         number = self.expect(value, int, key)
         if number < 1:
@@ -249,28 +281,47 @@ class _ConfigFile:
 
 def _load_calendars(
     directory: Path,
-) -> tuple[dict[str, frozenset[date]], dict[str, date | None], dict[str, date | None]]:
-    calendars: dict[str, frozenset[date]] = {}
-    calendar_from: dict[str, date | None] = {}
-    calendar_through: dict[str, date | None] = {}
+) -> dict[str, BarCalendar]:
+    calendars: dict[str, BarCalendar] = {}
     for path in sorted(directory.glob("*.yaml")):
         file = _ConfigFile(path)
         holidays = file.expect(file.data.get("holidays"), list, "holidays")
-        calendars[path.stem] = frozenset(
+        dates = frozenset(
             file.date(holiday, f"holidays[{index}]") for index, holiday in enumerate(holidays)
         )
+        weekdays = set()
+        names = file.expect(file.data.get("weekdays", list(_WEEKDAYS[:5])), list, "weekdays")
+        for index, name in enumerate(names):
+            if name not in _WEEKDAYS:
+                raise file.error(f"weekdays[{index}]", f"unknown weekday {name!r}")
+            weekdays.add(_WEEKDAYS.index(name))
         from_value = file.data.get("from")
         through_value = file.data.get("through")
         first = None if from_value is None else file.date(from_value, "from")
         last = None if through_value is None else file.date(through_value, "through")
         if first is not None and last is not None and first > last:
             raise file.error("from", "must be on or before through")
-        calendar_from[path.stem] = first
-        calendar_through[path.stem] = last
-    return calendars, calendar_from, calendar_through
+        calendars[path.stem] = BarCalendar(dates, frozenset(weekdays), first, last)
+    return calendars
 
 
-def _load_series(file: _ConfigFile, instrument: str, series_id: str, value: object) -> Series:
+def _load_session(file: _ConfigFile, key: str, value: object) -> Session:
+    data = file.mapping(value, key)
+    zone = file.timezone(data.get("timezone"), f"{key}.timezone")
+    open_time = file.time(data.get("open"), f"{key}.open")
+    close = data.get("close")
+    return Session(zone, open_time, None if close == "24:00" else file.time(close, f"{key}.close"))
+
+
+def _load_series(
+    file: _ConfigFile,
+    instrument: str,
+    series_id: str,
+    value: object,
+    calendars: dict[str, BarCalendar],
+    default_calendar: str,
+    default_session: Session,
+) -> Series:
     data = file.mapping(value, series_id)
     series_type = file.string(data.get("type"), f"{series_id}.type")
     if series_type not in SERIES_TYPES:
@@ -280,6 +331,15 @@ def _load_series(file: _ConfigFile, instrument: str, series_id: str, value: obje
         raise file.error(
             series_id, f"expected a series id of the form {instrument}.{series_type}.<name>"
         )
+    calendar = file.string(data.get("calendar", default_calendar), f"{series_id}.calendar")
+    if calendar not in calendars:
+        raise file.error(f"{series_id}.calendar", f"unknown calendar {calendar!r}")
+    session = default_session
+    if "session" in data:
+        session = _load_session(file, f"{series_id}.session", data["session"])
+    weekend = file.string(data.get("weekend", "keep"), f"{series_id}.weekend")
+    if weekend not in ("keep", "fold"):
+        raise file.error(f"{series_id}.weekend", "expected keep or fold")
     return Series(
         id=series_id,
         instrument=instrument,
@@ -289,6 +349,9 @@ def _load_series(file: _ConfigFile, instrument: str, series_id: str, value: obje
         price=file.string(data.get("price"), f"{series_id}.price"),
         ccy=file.string(data.get("ccy"), f"{series_id}.ccy"),
         units=file.string(data.get("units"), f"{series_id}.units"),
+        calendar=calendar,
+        session=session,
+        weekend=weekend,
     )
 
 
@@ -360,7 +423,7 @@ def _load_cross_checks(
 
 
 def _load_instrument(
-    file: _ConfigFile, instrument_id: str, value: object, calendars: dict[str, frozenset[date]]
+    file: _ConfigFile, instrument_id: str, value: object, calendars: dict[str, BarCalendar]
 ) -> Instrument:
     key = f"instruments.{instrument_id}"
     data = file.mapping(value, key)
@@ -368,13 +431,7 @@ def _load_instrument(
     if calendar not in calendars:
         raise file.error(f"{key}.calendar", f"unknown calendar {calendar!r}")
 
-    bars_key = f"{key}.native_bars"
-    bars = file.mapping(data.get("native_bars"), bars_key)
-    native_bars = NativeBars(
-        timezone=file.string(bars.get("timezone"), f"{bars_key}.timezone"),
-        day_start=file.string(bars.get("day_start"), f"{bars_key}.day_start"),
-        week_start=file.string(bars.get("week_start"), f"{bars_key}.week_start"),
-    )
+    session = _load_session(file, f"{key}.session", data.get("session"))
 
     timeframes_key = f"{key}.timeframes"
     timeframes = file.expect(data.get("timeframes"), list, timeframes_key)
@@ -383,7 +440,7 @@ def _load_instrument(
     if history_start is not None:
         history_start = file.date(history_start, history_start_key)
     series = {
-        series_id: _load_series(file, instrument_id, series_id, item)
+        series_id: _load_series(file, instrument_id, series_id, item, calendars, calendar, session)
         for series_id, item in file.mapping(data.get("series"), f"{key}.series").items()
     }
     cross_check = _load_cross_checks(file, f"{key}.cross_check", data.get("cross_check"), series)
@@ -394,7 +451,7 @@ def _load_instrument(
     return Instrument(
         id=instrument_id,
         calendar=calendar,
-        native_bars=native_bars,
+        session=session,
         timeframes=tuple(file.string(frame, timeframes_key) for frame in timeframes),
         history_start=history_start,
         series=series,
@@ -462,11 +519,7 @@ def _load_cftc_releases(file: _ConfigFile, value: object) -> CftcReleases:
 
 def _load_releases(file: _ConfigFile) -> Releases:
     data = file.mapping(file.data["releases"], "releases")
-    timezone = file.string(data.get("timezone"), "releases.timezone")
-    try:
-        zone = ZoneInfo(timezone)
-    except (ValueError, ZoneInfoNotFoundError) as error:
-        raise file.error("releases.timezone", f"unknown timezone {timezone!r}") from error
+    zone = file.timezone(data.get("timezone"), "releases.timezone")
     fred = file.mapping(data.get("fred"), "releases.fred")
     times = file.mapping(fred.get("times"), "releases.fred.times")
     return Releases(
@@ -524,7 +577,7 @@ def _load_settings(path: Path) -> Settings:
 def load_config(root: Path) -> Config:
     """Load the configuration under the given repository root."""
     directory = root / "config"
-    calendars, calendar_from, calendar_through = _load_calendars(directory / "calendars")
+    calendars = _load_calendars(directory / "calendars")
     file = _ConfigFile(directory / "instruments.yaml")
     instruments_by_id = file.mapping(file.data.get("instruments"), "instruments")
     instruments = {
@@ -554,7 +607,7 @@ def load_config(root: Path) -> Config:
         calendar = releases.cftc.calendar
         if calendar not in calendars:
             raise curation_file.error("releases.cftc.calendar", f"unknown calendar {calendar!r}")
-        if calendar_from[calendar] is None or calendar_through[calendar] is None:
+        if calendars[calendar].first is None or calendars[calendar].through is None:
             raise curation_file.error(
                 "releases.cftc.calendar", f"calendar {calendar!r} requires both from and through"
             )
@@ -569,10 +622,11 @@ def load_config(root: Path) -> Config:
         instruments=instruments,
         curation=curation,
         settings=_load_settings(directory / "settings.yaml"),
-        calendars=calendars,
+        calendars={name: calendar.holidays for name, calendar in calendars.items()},
         observations=observations,
-        calendar_from=calendar_from,
-        calendar_through=calendar_through,
+        calendar_from={name: calendar.first for name, calendar in calendars.items()},
+        calendar_through={name: calendar.through for name, calendar in calendars.items()},
+        calendar_weekdays={name: calendar.weekdays for name, calendar in calendars.items()},
     )
 
 

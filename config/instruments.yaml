@@ -3,10 +3,10 @@
 instruments:
   BTC:
     calendar: 24x7
-    native_bars:
+    session:
       timezone: UTC
-      day_start: "00:00"
-      week_start: monday
+      open: "00:00"
+      close: "24:00"
     timeframes: [1d, 1w, 1M]
     history_start: 2013-01-01
     series:

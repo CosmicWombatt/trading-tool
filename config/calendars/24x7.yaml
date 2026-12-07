@@ -1,2 +1,3 @@
 # Trades every day; no holidays.
 holidays: []
+weekdays: [mon, tue, wed, thu, fri, sat, sun]

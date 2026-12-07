@@ -1,5 +1,5 @@
 import shutil
-from datetime import date
+from datetime import date, time
 from pathlib import Path
 
 import pytest
@@ -31,6 +31,12 @@ def test_load_real_config() -> None:
     for series_id in (BITSTAMP, COINBASE):
         series = btc.series[series_id]
         assert (series.type, series.ccy, series.units) == ("spot", "USD", "BTC")
+        assert series.calendar == btc.calendar == "24x7"
+        assert series.session == btc.session
+        assert series.weekend == "keep"
+    assert btc.session.timezone.key == "UTC"
+    assert btc.session.open == time.min
+    assert btc.session.close is None
     assert btc.cross_check == ((BITSTAMP, COINBASE),)
     assert btc.fill_series == COINBASE
     assert btc.history_start == date(2013, 1, 1)
@@ -45,6 +51,52 @@ def test_load_real_config() -> None:
     assert config.settings.holdout_end == date(2025, 12, 31)
     assert config.settings.stale_after_hours == 36
     assert config.calendars["24x7"] == frozenset()
+    assert config.bar_calendar("24x7").weekdays == frozenset(range(7))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("open", '"9:30"'), ("open", '"24:00"'), ("close", '"16:15:00"'), ("timezone", "unknown")],
+)
+def test_invalid_session(config_root: Path, field: str, value: str) -> None:
+    path = config_root / "config" / "instruments.yaml"
+    content = yaml.safe_load(path.read_text(encoding="utf-8"))
+    session = {"timezone": "UTC", "open": "00:00", "close": "24:00"}
+    session[field] = yaml.safe_load(value)
+    content["instruments"]["BTC"]["session"] = session
+    path.write_text(yaml.safe_dump(content), encoding="utf-8")
+    with pytest.raises(ConfigError, match=rf"instruments\.yaml.*session\.{field}"):
+        load_config(config_root)
+
+
+def test_unknown_calendar_weekday(config_root: Path) -> None:
+    path = config_root / "config" / "calendars" / "24x7.yaml"
+    path.write_text("holidays: []\nweekdays: [mon, thurs]\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match=r"24x7\.yaml.*weekdays.*thurs"):
+        load_config(config_root)
+
+
+def test_series_session_and_calendar_overrides(config_root: Path) -> None:
+    path = config_root / "config" / "calendars" / "nyse.yaml"
+    path.write_text(
+        "holidays: [2024-03-29]\nweekdays: [mon, tue, wed, thu, fri]\n", encoding="utf-8"
+    )
+    replace_config(
+        config_root,
+        "instruments.yaml",
+        f"{BITSTAMP}:",
+        f"{BITSTAMP}:\n        calendar: nyse\n        weekend: fold\n"
+        '        session: {timezone: America/New_York, open: "09:30", close: "16:00"}',
+    )
+
+    config = load_config(config_root)
+    btc = config.instruments["BTC"]
+    series = btc.series[BITSTAMP]
+    assert (series.calendar, series.weekend) == ("nyse", "fold")
+    assert series.session.timezone.key == "America/New_York"
+    assert (series.session.open, series.session.close) == (time(9, 30), time(16))
+    assert config.bar_calendar("nyse").weekdays == frozenset(range(5))
+    assert btc.series[COINBASE].session == btc.session
 
 
 @pytest.mark.parametrize("series_id", ["BTC.tradable.bitstamp", "XAU.spot.bitstamp"])

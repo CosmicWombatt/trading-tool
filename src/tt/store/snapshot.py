@@ -222,7 +222,7 @@ def _build_snapshot(repo_root: Path, data_root: Path) -> BuildResult:
                 curate_bars(
                     series,
                     instrument,
-                    config.calendars[instrument.calendar],
+                    config.bar_calendar(series.calendar),
                     config.curation.bar_delay_minutes[series.source],
                     parsed,
                 )
