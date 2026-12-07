@@ -236,7 +236,7 @@ def test_secret_can_be_unset(
 
 def test_load_real_observations_and_releases() -> None:
     config = load_config(REPO_ROOT)
-    assert len(config.observations) == 19
+    assert len(config.observations) == 20
     gold = config.observations["XAU.positioning.cftc"]
     silver = config.observations["XAG.positioning.cftc"]
     assert gold.fields == silver.fields
@@ -265,6 +265,40 @@ def test_load_real_observations_and_releases() -> None:
     assert config.curation.releases is not None
     assert config.curation.releases.fred_times == {}
     assert len(config.curation.releases.cftc.overrides) == 22
+
+
+def test_load_coinmetrics_observation() -> None:
+    config = load_config(REPO_ROOT)
+    series = config.observations["BTC.onchain.coinmetrics"]
+    assert (series.instrument, series.type, series.source) == ("BTC", "onchain", "coinmetrics")
+    assert (series.symbol, series.frequency, series.units) == ("btc", "daily", "mixed")
+    assert series.fields == {
+        "price_usd": "PriceUSD",
+        "market_cap_usd": "CapMrktCurUSD",
+        "mvrv": "CapMVRVCur",
+        "active_addresses": "AdrActCnt",
+        "supply": "SplyCur",
+        "realised_cap_derived": "CapRealUSD_derived",
+        "realised_price_derived": "PriceRealUSD_derived",
+    }
+
+
+@pytest.mark.parametrize("delay", ["-1", "1.5", "true", '"24"'])
+def test_coinmetrics_delay_must_be_a_nonnegative_integer(config_root: Path, delay: str) -> None:
+    replace_config(config_root, "curation.yaml", "delay_hours: 24", f"delay_hours: {delay}")
+    with pytest.raises(ConfigError, match=r"curation\.yaml.*releases\.coinmetrics\.delay_hours"):
+        load_config(config_root)
+
+
+def test_coinmetrics_release_required_only_when_configured(config_root: Path) -> None:
+    replace_config(config_root, "curation.yaml", "  coinmetrics: { delay_hours: 24 }\n", "")
+    with pytest.raises(ConfigError, match=r"curation\.yaml.*releases\.coinmetrics"):
+        load_config(config_root)
+    path = config_root / "config" / "instruments.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    del data["observations"]["BTC.onchain.coinmetrics"]
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    load_config(config_root)
 
 
 def test_only_spx_has_alfred_disabled() -> None:

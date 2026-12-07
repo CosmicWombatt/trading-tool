@@ -11,6 +11,7 @@ from polars.testing import assert_frame_equal
 from tt.config import Config, load_config
 from tt.sources.cftc import CftcAdapter
 from tt.sources.fred import FredAdapter
+from tt.sources.registry import get_parser
 from tt.store.curate import (
     OBSERVATIONS_SCHEMA,
     CuratedObservations,
@@ -23,6 +24,7 @@ FIXTURES = REPO / "tests/fixtures/handchecked"
 CPI = "US.macro.CPIAUCSL"
 DGS10 = "US.macro.DGS10"
 GOLD = "XAU.positioning.cftc"
+ONCHAIN = "BTC.onchain.coinmetrics"
 SPX = "SPX.spot.fred"
 FETCHED_AT = datetime(2026, 11, 30, 1, tzinfo=UTC)
 REPORT_DATE = "report_date_as_yyyy_mm_dd"
@@ -476,7 +478,106 @@ def test_cftc_release_outside_calendar_coverage(
         curate_observations(config.observations[GOLD], config, [raw])
 
 
-@pytest.mark.parametrize("series_id", [CPI, GOLD])
+@pytest.fixture(scope="module")
+def onchain_raw() -> ParsedRaw:
+    path = REPO / "tests/fixtures/sources/coinmetrics_btc_2024-03-25_7d.json"
+    return ParsedRaw(
+        _utc("2024-04-01", "06:00"), path.name, get_parser("coinmetrics")(path.read_bytes())
+    )
+
+
+def test_coinmetrics_uses_estimated_utc_release(config: Config, onchain_raw: ParsedRaw) -> None:
+    result = curate_observations(config.observations[ONCHAIN], config, [onchain_raw])
+
+    assert result.frame.height == 49
+    assert result.frame["quality"].to_list() == ["ok"] * 49
+    assert result.frame["period_date"].equals(result.frame["period_end"])
+    assert result.notes == {}
+    assert _vintages(_period(result.frame, "2024-03-29", "mvrv")) == [
+        (date(2024, 3, 31), 2.50681430136, _utc("2024-03-31", "00:00"), True)
+    ]
+
+
+def test_coinmetrics_drops_incomplete_utc_day(config: Config, onchain_raw: ParsedRaw) -> None:
+    series = config.observations[ONCHAIN]
+    early = replace(onchain_raw, fetched_at=_utc("2024-03-31", "23:59"))
+    complete = replace(onchain_raw, fetched_at=_utc("2024-04-01", "00:00"))
+
+    incomplete = curate_observations(series, config, [early])
+    assert incomplete.frame.height == 42
+    assert incomplete.frame.filter(pl.col("period_date") == date(2024, 3, 31)).is_empty()
+    assert incomplete.notes == {}
+
+    finished = curate_observations(series, config, [early, complete])
+    assert finished.frame.height == 49
+    assert _vintages(_period(finished.frame, "2024-03-31", "mvrv")) == [
+        (date(2024, 4, 2), 2.54947270434, _utc("2024-04-02", "00:00"), True)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first_fetch", "fetched_at", "vintage", "available_at", "estimated", "height"),
+    [
+        (
+            "2024-04-01T06:00Z",
+            "2024-04-05T10:00Z",
+            date(2024, 4, 5),
+            "2024-04-05T10:00Z",
+            False,
+            50,
+        ),
+        (
+            "2024-03-30T06:00Z",
+            "2024-03-30T12:00Z",
+            date(2024, 4, 1),
+            "2024-03-31T00:00Z",
+            True,
+            36,
+        ),
+    ],
+)
+def test_coinmetrics_only_changed_values_add_vintages(
+    config: Config,
+    onchain_raw: ParsedRaw,
+    first_fetch: str,
+    fetched_at: str,
+    vintage: date,
+    available_at: str,
+    estimated: bool,
+    height: int,
+) -> None:
+    first = replace(onchain_raw, fetched_at=datetime.fromisoformat(first_fetch))
+    rows = get_parser("coinmetrics")(
+        b'{"data":[{"asset":"btc","time":"2024-03-29T00:00:00.000000000Z",'
+        b'"CapMVRVCur":"2.6","AdrActCnt":"847610"}]}'
+    )
+    correction = ParsedRaw(datetime.fromisoformat(fetched_at), "correction.json", rows)
+    result = curate_observations(config.observations[ONCHAIN], config, [correction, first])
+
+    assert result.frame.height == height
+    assert result.notes == {}
+    assert _vintages(_period(result.frame, "2024-03-29", "mvrv")) == [
+        (date(2024, 3, 31), 2.50681430136, _utc("2024-03-31", "00:00"), True),
+        (vintage, 2.6, datetime.fromisoformat(available_at), estimated),
+    ]
+    assert _vintages(_period(result.frame, "2024-03-29", "active_addresses")) == [
+        (date(2024, 3, 31), 847610.0, _utc("2024-03-31", "00:00"), True)
+    ]
+
+
+def test_coinmetrics_notes_missing_fields(config: Config) -> None:
+    rows = get_parser("coinmetrics")(
+        b'{"data":[{"asset":"btc","time":"2024-03-29T00:00:00.000000000Z",'
+        b'"CapMrktCurUSD":"100","CapMVRVCur":"2","PriceUSD":"20","SplyCur":"5"}]}'
+    )
+    raw = ParsedRaw(_utc("2024-04-01", "06:00"), "missing-field.json", rows)
+    result = curate_observations(config.observations[ONCHAIN], config, [raw])
+
+    assert result.frame.height == 6
+    assert result.notes["missing_fields"] == [["2024-03-29", "active_addresses"]]
+
+
+@pytest.mark.parametrize("series_id", [CPI, GOLD, ONCHAIN])
 def test_empty_observations_keep_schema(config: Config, series_id: str) -> None:
     result = curate_observations(config.observations[series_id], config, [])
 

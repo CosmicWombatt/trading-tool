@@ -10,7 +10,7 @@ cross_check:
 quality:
   jump_pct:
     BTC: 0.25             # daily close-to-close move above this is a warning
-# When observations become knowable (ARCHITECTURE.md §4.5). Times are local to `timezone`.
+# When observations become knowable (ARCHITECTURE.md §4.5). FRED and CFTC use `timezone`.
 releases:
   timezone: America/New_York
   fred:
@@ -61,3 +61,5 @@ releases:
       72hh-3qpy: { positions_before: 2010-01-01, not_before: 2010-05-07 }
       # Traders in Financial Futures history back to 2006 was published 2010-12-03; first live date not found.
       gpe5-46if: { positions_before: 2010-12-01, not_before: 2010-12-03 }
+  # Hours after midnight UTC at the end of the observation's day.
+  coinmetrics: { delay_hours: 24 }

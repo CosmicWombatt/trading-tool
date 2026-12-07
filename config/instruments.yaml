@@ -30,7 +30,7 @@ instruments:
 
 # Non-bar series, curated into the observations table (ARCHITECTURE.md §4.5).
 # Ids are <INSTRUMENT>.<type>.<name>. Types: the price types above (never mixed with bars of the
-# same instrument), plus macro and positioning. frequency sets period_end: daily and weekly
+# same instrument), plus macro, positioning and onchain. frequency sets period_end: daily and weekly
 # observations end on their own date, monthly on the last day of the month.
 # FRED: symbol is the FRED series id. CFTC: symbol is the contract market code, dataset the
 # Public Reporting dataset id, and fields maps curated field names to the report's columns.
@@ -101,3 +101,16 @@ observations:
       other_spread: other_rept_positions_spread
       nonreportable_long: nonrept_positions_long_all
       nonreportable_short: nonrept_positions_short_all
+  BTC.onchain.coinmetrics:
+    source: coinmetrics
+    symbol: btc
+    frequency: daily
+    units: mixed
+    fields:
+      price_usd: PriceUSD
+      market_cap_usd: CapMrktCurUSD
+      mvrv: CapMVRVCur
+      active_addresses: AdrActCnt
+      supply: SplyCur
+      realised_cap_derived: CapRealUSD_derived
+      realised_price_derived: PriceRealUSD_derived

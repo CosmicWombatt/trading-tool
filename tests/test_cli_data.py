@@ -21,6 +21,7 @@ NOW = datetime(2026, 11, 30, 12, tzinfo=UTC)
 MARCH_1 = date(2024, 3, 1)
 FRED_HOST = "api.stlouisfed.org"
 CFTC_HOST = "publicreporting.cftc.gov"
+COINMETRICS_HOST = "community-api.coinmetrics.io"
 
 
 @pytest.fixture
@@ -43,6 +44,10 @@ def recorded_response(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"count": 0, "observations": []})
     if request.url.host == CFTC_HOST:
         return httpx.Response(200, json=[])
+    if request.url.host == COINMETRICS_HOST:
+        return httpx.Response(
+            200, content=(FIXTURES / "coinmetrics_btc_2024-03-25_7d.json").read_bytes()
+        )
     if request.url.host == "www.bitstamp.net":
         start = datetime.fromtimestamp(int(params["start"]), UTC).date()
         days = int(params["limit"])
@@ -108,6 +113,9 @@ def test_update(repo: Path, mock_http: list[httpx.Request]) -> None:
     assert access.bars(series_id=COINBASE, timeframe="1d").height == 14
     assert access.bars(series_id=BITSTAMP, timeframe="1d").height == 14
     assert access.quality()["cross_checks"][0]["n_overlap"] == 14
+    onchain = access.observations(series_id="BTC.onchain.coinmetrics")
+    assert onchain.height == 49
+    assert onchain["estimated"].all()
 
 
 def test_update_with_one_source_failing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

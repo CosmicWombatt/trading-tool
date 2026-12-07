@@ -18,7 +18,7 @@ from yaml.constructor import ConstructorError
 from yaml.nodes import ScalarNode
 
 SERIES_TYPES = frozenset({"spot", "benchmark", "tradable", "futures", "monthly_context"})
-OBSERVATION_TYPES = SERIES_TYPES | {"macro", "positioning"}
+OBSERVATION_TYPES = SERIES_TYPES | {"macro", "positioning", "onchain"}
 OBSERVATION_FREQUENCIES = frozenset({"daily", "weekly", "monthly"})
 _WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _BUSINESS_DAYS = frozenset(range(5))
@@ -117,6 +117,7 @@ class Releases:
     fred_times: dict[str, time]
     fred_early_window_days: int
     cftc: CftcReleases
+    coinmetrics_delay_hours: int | None = None
 
 
 @dataclass(frozen=True)
@@ -376,16 +377,17 @@ def _load_observation(file: _ConfigFile, series_id: str, value: object) -> Obser
     fields: dict[str, str] = {}
     if source == "cftc":
         dataset = file.string(data.get("dataset"), f"{key}.dataset")
+    elif "dataset" in data:
+        raise file.error(f"{key}.dataset", "only allowed for CFTC observations")
+    if source in ("cftc", "coinmetrics"):
         columns = file.mapping(data.get("fields"), f"{key}.fields")
         if not columns:
             raise file.error(f"{key}.fields", "expected a nonempty mapping")
         for name, column in columns.items():
             field_key = f"{key}.fields.{name}"
             fields[file.string(name, field_key)] = file.string(column, field_key)
-    else:
-        for name in ("dataset", "fields"):
-            if name in data:
-                raise file.error(f"{key}.{name}", "only allowed for CFTC observations")
+    elif "fields" in data:
+        raise file.error(f"{key}.fields", "only allowed for CFTC and Coin Metrics observations")
 
     return ObservationSeries(
         id=series_id,
@@ -522,6 +524,13 @@ def _load_releases(file: _ConfigFile) -> Releases:
     zone = file.timezone(data.get("timezone"), "releases.timezone")
     fred = file.mapping(data.get("fred"), "releases.fred")
     times = file.mapping(fred.get("times"), "releases.fred.times")
+    coinmetrics_delay = None
+    if "coinmetrics" in data:
+        coinmetrics = file.mapping(data["coinmetrics"], "releases.coinmetrics")
+        key = "releases.coinmetrics.delay_hours"
+        coinmetrics_delay = file.expect(coinmetrics.get("delay_hours"), int, key)
+        if coinmetrics_delay < 0:
+            raise file.error(key, "must be non-negative")
     return Releases(
         timezone=zone,
         fred_times={
@@ -532,6 +541,7 @@ def _load_releases(file: _ConfigFile) -> Releases:
             fred.get("early_window_days"), "releases.fred.early_window_days"
         ),
         cftc=_load_cftc_releases(file, data.get("cftc")),
+        coinmetrics_delay_hours=coinmetrics_delay,
     )
 
 
@@ -598,6 +608,12 @@ def load_config(root: Path) -> Config:
         if observations:
             raise curation_file.error("releases", "required when observations are configured")
     else:
+        if releases.coinmetrics_delay_hours is None and any(
+            observation.source == "coinmetrics" for observation in observations.values()
+        ):
+            raise curation_file.error(
+                "releases.coinmetrics", "required when Coin Metrics observations are configured"
+            )
         for series_id in releases.fred_times:
             observation = observations.get(series_id)
             if observation is None or observation.source != "fred":

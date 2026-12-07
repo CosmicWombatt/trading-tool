@@ -297,22 +297,36 @@ def _fred_observations(
     return rows, notes
 
 
-def _cftc_observations(
+def _release_observations(
     series: ObservationSeries, config: Config, releases: Releases, raw: Sequence[ParsedRaw]
 ) -> tuple[list[_Observation], dict[str, object]]:
     dataset = series.dataset
-    if dataset is None:
+    delay = None
+    vintage_timezone = releases.timezone
+    if series.source == "coinmetrics":
+        if releases.coinmetrics_delay_hours is None:
+            raise ValueError("Coin Metrics release delay is not configured")
+        delay = timedelta(hours=releases.coinmetrics_delay_hours)
+        vintage_timezone = UTC
+    elif dataset is None:
         raise ValueError("CFTC series requires a dataset")
 
     histories: dict[tuple[str, date], list[tuple[datetime, float]]] = {}
     release_times: dict[date, tuple[datetime, bool]] = {}
     for payload in raw:
         fetched_at = payload.fetched_at.astimezone(UTC)
-        # The parser orders rows by position date and includes numeric columns outside our map.
+        # Parsers order rows by period and can include numeric fields outside the configured map.
         for period, report in groupby(payload.bars.iter_rows(), key=itemgetter(0)):
-            fields = {field: value for _, field, value, _ in report}
-            if period not in release_times:
+            if delay is not None:
+                end = _period_end(period, series.frequency)
+                period_over = datetime.combine(end + ONE_DAY, time.min, UTC)
+                if period_over > fetched_at:
+                    continue
+                release_times[period] = period_over + delay, True
+            elif period not in release_times:
+                assert dataset is not None
                 release_times[period] = cftc_available_at(period, dataset, config)
+            fields = {field: value for _, field, value, _ in report}
             for field, column in series.fields.items():
                 if column in fields:
                     histories.setdefault((field, period), []).append((fetched_at, fields[column]))
@@ -321,7 +335,7 @@ def _cftc_observations(
     for (field, period), history in histories.items():
         end = _period_end(period, series.frequency)
         release_at, release_estimated = release_times[period]
-        release_vintage = release_at.astimezone(releases.timezone).date()
+        release_vintage = release_at.astimezone(vintage_timezone).date()
         _, first_value = history[0]
         vintages = {release_vintage: (first_value, release_at, release_estimated)}
         corrections = {
@@ -354,7 +368,7 @@ def curate_observations(
     series: ObservationSeries, config: Config, raw: Sequence[ParsedRaw]
 ) -> CuratedObservations:
     """Build the point-in-time vintages for one observation series."""
-    if series.source not in ("fred", "cftc"):
+    if series.source not in ("fred", "cftc", "coinmetrics"):
         raise ValueError(f"Unsupported observation source: {series.source!r}")
     if not raw:
         return CuratedObservations(pl.DataFrame(schema=OBSERVATIONS_SCHEMA), {})
@@ -369,7 +383,7 @@ def curate_observations(
     if series.source == "fred":
         rows, notes = _fred_observations(series, releases, ordered)
     else:
-        rows, notes = _cftc_observations(series, config, releases, ordered)
+        rows, notes = _release_observations(series, config, releases, ordered)
 
     quality = "single_source" if series.type in _PRICE_TYPES else "ok"
     frame = pl.DataFrame(
