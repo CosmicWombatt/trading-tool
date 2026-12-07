@@ -323,3 +323,21 @@ def test_http_get_sends_headers_on_retry(caplog: pytest.LogCaptureFixture) -> No
 
     assert [request.headers["User-Agent"] for request in requests] == ["Mozilla/5.0"] * 2
     assert "Mozilla/5.0" not in caplog.text
+
+
+def test_live_quote_row_is_dropped() -> None:
+    # Yahoo appends a row stamped with the last trade time (meta.regularMarketTime) after the
+    # day's open-stamped bar; it is a live quote, not a daily bar (^AXJO, 2026-12-07).
+    body = json.loads(_chart([1796338800, 1796598000, 1796625764]))
+    body["chart"]["result"][0]["meta"] = {"regularMarketTime": 1796625764}
+    bars = get_parser("yahoo")(json.dumps(body).encode())
+    assert bars["bar_start"].to_list() == [
+        datetime(2026, 12, 3, 23, tzinfo=UTC),
+        datetime(2026, 12, 6, 23, tzinfo=UTC),
+    ]
+
+
+def test_row_is_kept_when_regular_market_time_is_not_last() -> None:
+    body = json.loads(_chart([1796338800, 1796598000]))
+    body["chart"]["result"][0]["meta"] = {"regularMarketTime": 1796338800}
+    assert get_parser("yahoo")(json.dumps(body).encode()).height == 2

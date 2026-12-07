@@ -41,12 +41,17 @@ def test_load_real_config() -> None:
     assert btc.fill_series == COINBASE
     assert btc.history_start == date(2013, 1, 1)
     assert btc.timeframes == ("1d", "1w", "1M")
-    assert config.curation.bar_delay_minutes == {"bitstamp": 5, "coinbase": 5}
+    assert config.curation.bar_delay_minutes == {
+        "bitstamp": 5,
+        "coinbase": 5,
+        "dukascopy": 15,
+        "yahoo": 60,
+    }
     assert config.curation.cross_check_close_pct == 0.005
     assert config.curation.cross_check_min_overlap == 250
     assert config.curation.cross_check_min_share == 0.99
     assert config.curation.cross_check_start == date(2018, 1, 1)
-    assert config.curation.jump_pct == {"BTC": 0.25}
+    assert config.curation.jump_pct == {"BTC": 0.25, "XAU": 0.07, "XAG": 0.12, "ASX200": 0.07}
     assert config.settings.holdout_start == date(2022, 1, 1)
     assert config.settings.holdout_end == date(2025, 12, 31)
     assert config.settings.stale_after_hours == 36

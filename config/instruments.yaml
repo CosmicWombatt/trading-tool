@@ -27,6 +27,89 @@ instruments:
     cross_check:
       - [BTC.spot.bitstamp, BTC.spot.coinbase]
     fill_series: BTC.spot.coinbase
+  XAU:
+    calendar: metals_spot
+    session: { timezone: UTC, open: "00:00", close: "24:00" }
+    timeframes: [1d, 1w, 1M]
+    # Dukascopy's feed before 2003 differs (volume units, US-holiday closures, gaps): PRD §8.
+    history_start: 2003-01-01
+    series:
+      XAU.spot.dukascopy:
+        type: spot
+        source: dukascopy
+        symbol: XAUUSD
+        price: bid
+        ccy: USD
+        units: troy_oz
+        weekend: fold
+      XAU.tradable.GLD: &nyse_etf
+        type: tradable
+        source: yahoo
+        symbol: GLD
+        price: last_trade
+        ccy: USD
+        units: share
+        calendar: nyse
+        session: { timezone: America/New_York, open: "09:30", close: "16:00" }
+      XAU.tradable.IAU:
+        <<: *nyse_etf
+        symbol: IAU
+      XAU.futures.GC: &comex
+        type: futures
+        source: yahoo
+        symbol: GC=F
+        price: settlement
+        ccy: USD
+        units: troy_oz
+        # Yahoo publishes no COMEX daily bar on NYSE holidays (sources checked 2026-12-07).
+        calendar: nyse
+        session: { timezone: America/New_York, open: "18:00", close: "17:00" }
+    cross_check: []           # no like-for-like pair: spot, ETF and futures differ (PRD §8)
+    fill_series: XAU.tradable.GLD
+  XAG:
+    calendar: metals_spot
+    session: { timezone: UTC, open: "00:00", close: "24:00" }
+    timeframes: [1d, 1w, 1M]
+    history_start: 2003-01-01
+    series:
+      XAG.spot.dukascopy:
+        type: spot
+        source: dukascopy
+        symbol: XAGUSD
+        price: bid
+        ccy: USD
+        units: troy_oz
+        weekend: fold
+      XAG.tradable.SLV:
+        <<: *nyse_etf
+        symbol: SLV
+      XAG.futures.SI:
+        <<: *comex
+        symbol: SI=F
+    cross_check: []
+    fill_series: XAG.tradable.SLV
+  ASX200:
+    calendar: asx
+    session: { timezone: Australia/Sydney, open: "10:00", close: "16:15" }
+    timeframes: [1d, 1w, 1M]
+    history_start: 1992-11-23
+    series:
+      ASX200.spot.yahoo:
+        type: spot
+        source: yahoo
+        symbol: ^AXJO
+        price: close
+        ccy: AUD
+        units: index
+      ASX200.tradable.STW:
+        type: tradable
+        source: yahoo
+        symbol: STW.AX
+        price: last_trade
+        ccy: AUD
+        units: share
+    cross_check: []
+    fill_series: ASX200.tradable.STW
 
 # Non-bar series, curated into the observations table (ARCHITECTURE.md §4.5).
 # Ids are <INSTRUMENT>.<type>.<name>. Types: the price types above (never mixed with bars of the

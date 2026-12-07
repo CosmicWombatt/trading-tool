@@ -57,6 +57,13 @@ def _parse_bars(result: dict[str, object]) -> pl.DataFrame:
             raise ParseError(f"Yahoo {field} list must match the timestamp list")
         columns.append(values)
 
+    # Yahoo appends a live-quote row stamped with the last trade time; it is not a daily bar.
+    meta = result.get("meta")
+    live = meta.get("regularMarketTime") if isinstance(meta, dict) else None
+    if timestamps and isinstance(live, int) and timestamps[-1] == live:
+        timestamps = timestamps[:-1]
+        columns = [values[:-1] for values in columns]
+
     starts = [_source_timestamp(value) for value in timestamps]
     if len(set(starts)) != len(starts):
         raise ParseError("Duplicate Yahoo timestamp")

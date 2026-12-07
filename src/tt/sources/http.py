@@ -124,7 +124,9 @@ class HttpClient:
         expect: Literal["json", "csv", "binary", "xlsx", "html"] = "binary",
         *,
         headers: Mapping[str, str] | None = None,
+        retry_delay_s: float = 0.0,
     ) -> FetchResult:
+        """Fetch a URL. retry_delay_s sets a minimum wait, doubling per attempt, between retries."""
         names = set(_CREDENTIAL_NAMES)
         url_redacted = redact_url(url)
         failure = "Invalid request"
@@ -153,7 +155,7 @@ class HttpClient:
                     failure = f"Transport failure ({type(error).__name__})"
                     if attempt == self._max_retries:
                         break
-                    self._sleep(2 ** (attempt + 1))
+                    self._sleep(max(2 ** (attempt + 1), retry_delay_s * 2**attempt))
                     continue
                 status = response.status_code
                 if response.is_success:
@@ -170,7 +172,7 @@ class HttpClient:
                 failure = f"HTTP {status}"
                 if attempt == self._max_retries or not (status == 429 or 500 <= status < 600):
                     raise FetchError(f"{failure} for {url_redacted}", status_code=status)
-                self._sleep(_retry_delay(response, attempt))
+                self._sleep(max(_retry_delay(response, attempt), retry_delay_s * 2**attempt))
         except (httpx.InvalidURL, httpx.RequestError):
             # HTTPX exceptions may carry the original request and its credentials.
             pass

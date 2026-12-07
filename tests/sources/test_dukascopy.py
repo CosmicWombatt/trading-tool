@@ -375,3 +375,16 @@ def test_unknown_symbol(
             )
         )
     assert requests == []
+
+
+def test_throttled_request_waits_a_minute_before_retrying() -> None:
+    answers = iter([httpx.Response(503), httpx.Response(429), httpx.Response(200)])
+    sleeps: list[float] = []
+    client = HttpClient(
+        httpx.MockTransport(lambda _: next(answers)), sleep=sleeps.append, clock=lambda: 0.0
+    )
+    with closing(client):
+        adapter = get_adapter("dukascopy", client, lambda: FETCHED_AT)
+        payloads = list(adapter.fetch(SERIES, date(2026, 12, 3), date(2026, 12, 4)))
+    assert len(payloads) == 1
+    assert sleeps == [60, 120]

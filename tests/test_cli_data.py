@@ -23,6 +23,42 @@ MARCH_1 = date(2024, 3, 1)
 FRED_HOST = "api.stlouisfed.org"
 CFTC_HOST = "publicreporting.cftc.gov"
 COINMETRICS_HOST = "community-api.coinmetrics.io"
+YAHOO_HOST = "query1.finance.yahoo.com"
+DUKASCOPY_HOST = "datafeed.dukascopy.com"
+HANDCHECKED = Path(__file__).parent / "fixtures/handchecked"
+# Yahoo symbol -> a recorded payload from the same exchange session and calendar.
+YAHOO_FIXTURES = {
+    "GLD": "yahoo_GLD_2024-03-18_3w.json",
+    "IAU": "yahoo_GLD_2024-03-18_3w.json",
+    "SLV": "yahoo_GLD_2024-03-18_3w.json",
+    "GC=F": "yahoo_GC_2024-03-18_3w.json",
+    "SI=F": "yahoo_GC_2024-03-18_3w.json",
+    "^AXJO": "yahoo_AXJO_2024-03-18_3w.json",
+    "STW.AX": "yahoo_AXJO_2024-03-18_3w.json",
+}
+YAHOO_FIXTURES_BY_SERIES = (
+    "XAU.tradable.GLD",
+    "XAU.tradable.IAU",
+    "XAU.futures.GC",
+    "XAG.tradable.SLV",
+    "XAG.futures.SI",
+    "ASX200.spot.yahoo",
+    "ASX200.tradable.STW",
+)
+YAHOO_START = datetime(2024, 3, 18, tzinfo=UTC)
+EMPTY_CHART = {
+    "chart": {
+        "result": [
+            {
+                "timestamp": [],
+                "indicators": {
+                    "quote": [{k: [] for k in ("open", "high", "low", "close", "volume")}]
+                },
+            }
+        ],
+        "error": None,
+    }
+}
 
 
 @pytest.fixture
@@ -40,6 +76,19 @@ def recorded_response(request: httpx.Request) -> httpx.Response:
     params = request.url.params
     if request.url.host in HOSTS:
         return worldbank_response(request)
+    if request.url.host == YAHOO_HOST:
+        symbol = request.url.path.rsplit("/", 1)[1]
+        period1 = datetime.fromtimestamp(int(params["period1"]), UTC)
+        period2 = datetime.fromtimestamp(int(params["period2"]), UTC)
+        if period1 <= YAHOO_START < period2:
+            return httpx.Response(200, content=(HANDCHECKED / YAHOO_FIXTURES[symbol]).read_bytes())
+        return httpx.Response(200, json=EMPTY_CHART)
+    if request.url.host == DUKASCOPY_HOST:
+        if request.url.path.endswith("/2025/BID_candles_day_1.bi5"):
+            return httpx.Response(
+                200, content=(FIXTURES / "dukascopy_XAUUSD_2025_day.bi5").read_bytes()
+            )
+        return httpx.Response(200, content=b"")
     if request.url.host == FRED_HOST:
         if request.url.path.endswith("/vintagedates"):
             return httpx.Response(200, json={"count": 1, "vintage_dates": ["1972-07-21"]})
@@ -106,11 +155,11 @@ def test_update(repo: Path, mock_http: list[httpx.Request]) -> None:
         str(request.url) != PAGE and not request.url.path.endswith("/vintagedates")
         for request in mock_http
     )
-    observations = load_config(repo).observations
+    config = load_config(repo)
+    bar_series = [s for instrument in config.instruments.values() for s in instrument.series]
     assert {(row.series_id, row.status) for row in rows} == {
-        (BITSTAMP, "ok"),
-        (COINBASE, "ok"),
-        *((series_id, "ok") for series_id in observations),
+        *((series_id, "ok") for series_id in bar_series),
+        *((series_id, "ok") for series_id in config.observations),
     }
     from tt.access import DataAccess
 
@@ -119,6 +168,19 @@ def test_update(repo: Path, mock_http: list[httpx.Request]) -> None:
     assert access.bars(series_id=COINBASE, timeframe="1d").height == 14
     assert access.bars(series_id=BITSTAMP, timeframe="1d").height == 14
     assert access.quality()["cross_checks"][0]["n_overlap"] == 14
+    for series_id in YAHOO_FIXTURES_BY_SERIES:
+        assert access.bars(series_id=series_id, timeframe="1d").height > 0, series_id
+    for series_id in ("XAU.spot.dukascopy", "XAG.spot.dukascopy"):
+        assert access.bars(series_id=series_id, timeframe="1d").height > 0, series_id
+
+    check = invoke("check")
+    assert check.exit_code == 0, check.output
+    for series_id in (*YAHOO_FIXTURES_BY_SERIES, "XAU.spot.dukascopy", "XAG.spot.dukascopy"):
+        # One run per series: weekends and Good Friday do not split it.
+        assert check.stdout.count(f"{series_id} single_source:") == 1, series_id
+    assert "XAU.tradable.GLD single_source: 2024-03-18..2024-04-05 (14 days)" in check.stdout
+    paired = {pair[side] for pair in access.quality()["cross_checks"] for side in ("left", "right")}
+    assert paired == {BITSTAMP, COINBASE}
     onchain = access.observations(series_id="BTC.onchain.coinmetrics")
     assert onchain.height == 49
     assert onchain["estimated"].all()

@@ -1,7 +1,7 @@
 """Command-line entry point for tt."""
 
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from importlib.metadata import version
@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Annotated
 
 import duckdb
-import polars as pl
 import typer
 
 from tt.access import DataAccess
@@ -135,18 +134,9 @@ def status() -> None:
         typer.echo(f"fetch failing: {', '.join(state.failed_series)}")
 
 
-def _date_ranges(days: list[date]) -> Iterator[tuple[date, date]]:
-    remaining = iter(days)
-    first = next(remaining, None)
-    if first is None:
-        return
-    last = first
-    for day in remaining:
-        if day - last != timedelta(days=1):
-            yield first, last
-            first = day
-        last = day
-    yield first, last
+def _echo_single_source_run(series_id: str, run: list[date]) -> None:
+    if run:
+        typer.echo(f"{series_id} single_source: {run[0]}..{run[-1]} ({len(run)} days)")
 
 
 def _print_observations(
@@ -205,10 +195,16 @@ def check() -> None:
             continue
         dates = bars["label_date"]
         typer.echo(f"{series_id} 1d: {dates.min()}..{dates.max()}")
-        single_source = bars.filter(pl.col("quality") == "single_source")["label_date"]
-        for first, last in _date_ranges(sorted(set(single_source))):
-            count = (last - first).days + 1
-            typer.echo(f"{series_id} single_source: {first}..{last} ({count} days)")
+        # Runs over the series' own bars, so weekends and holidays do not split a run.
+        ordered = bars.sort("label_date")
+        run: list[date] = []
+        for day, quality in ordered.select("label_date", "quality").iter_rows():
+            if quality == "single_source":
+                run.append(day)
+                continue
+            _echo_single_source_run(series_id, run)
+            run = []
+        _echo_single_source_run(series_id, run)
 
     _print_observations(access, config.observations, report.get("observations", {}))
     warnings = Counter(

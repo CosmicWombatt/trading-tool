@@ -226,3 +226,35 @@ def test_timeouts_allow_large_responses() -> None:
         assert (timeout.connect, timeout.read) == (10.0, 120.0)
     finally:
         client.close()
+
+
+@pytest.mark.parametrize(
+    ("responses", "expected_sleeps"),
+    [
+        ([503, 429, 200], [60, 120]),
+        ([500, 500, 500, 500], [60, 120, 240]),
+        (["transport", 200], [60]),
+    ],
+)
+def test_minimum_retry_delay(
+    mock_client: Callable[..., HttpClient], responses: list[int | str], expected_sleeps: list[int]
+) -> None:
+    # A host that throttles for minutes (Dukascopy) asks for a longer wait between retries.
+    sleeps: list[float] = []
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        answer = responses[len(calls)]
+        calls.append(1)
+        if answer == "transport":
+            raise httpx.ConnectTimeout("timed out", request=request)
+        assert isinstance(answer, int)
+        return httpx.Response(answer, headers={"Retry-After": "1"})
+
+    client = mock_client(handler, sleep=sleeps.append)
+    if responses[-1] == 200:
+        client.get(URL, retry_delay_s=60)
+    else:
+        with pytest.raises(FetchError):
+            client.get(URL, retry_delay_s=60)
+    assert sleeps == expected_sleeps

@@ -139,3 +139,24 @@ def test_follows_next_page_url_verbatim() -> None:
     assert [payload.content for payload in payloads] == [first, last]
     assert [payload.ext for payload in payloads] == ["json", "json"]
     assert [payload.fetched_at for payload in payloads] == [FETCHED_AT, FETCHED_AT.replace(hour=7)]
+
+
+def test_null_metric_is_missing_for_that_day() -> None:
+    # Coin Metrics reports null for metrics that did not exist yet (e.g. prices in 2009).
+    body = {"data": [ROW | {"PriceUSD": None, "SplyCur": "0", "CapMVRVCur": None}]}
+    frame = get_parser("coinmetrics")(json.dumps(body).encode())
+    assert dict(frame.select("field", "value").iter_rows()) == {"SplyCur": 0.0}
+
+
+def test_unparseable_page_is_a_fetch_error_and_not_returned() -> None:
+    from tt.sources.http import FetchError
+
+    series = load_config(ROOT).observations[SERIES_ID]
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": [ROW | {"PriceUSD": "missing"}]})
+
+    with closing(HttpClient(httpx.MockTransport(respond))) as client:
+        adapter = get_adapter("coinmetrics", client, lambda: FETCHED_AT)
+        with pytest.raises(FetchError, match="Invalid Coin Metrics page"):
+            list(adapter.fetch(series, START, END))

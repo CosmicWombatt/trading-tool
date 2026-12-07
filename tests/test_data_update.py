@@ -6,7 +6,14 @@ from shutil import copytree
 
 import httpx
 import pytest
-from test_cli_data import CFTC_HOST, COINMETRICS_HOST, FRED_HOST, recorded_response
+from test_cli_data import (
+    CFTC_HOST,
+    COINMETRICS_HOST,
+    DUKASCOPY_HOST,
+    FRED_HOST,
+    YAHOO_HOST,
+    recorded_response,
+)
 from worldbank_fixture import HOSTS, MONTHS, PAGE, WORKBOOK, pink_sheet, worldbank_response
 
 from tt.config import load_config
@@ -14,6 +21,8 @@ from tt.sources.http import HttpClient
 from tt.store.manifest import Manifest
 from tt.store.raw import RawStore
 
+RECORDED_HOSTS = {FRED_HOST, CFTC_HOST, COINMETRICS_HOST, YAHOO_HOST, DUKASCOPY_HOST, *HOSTS}
+BTC_SERIES = ("BTC.spot.bitstamp", "BTC.spot.coinbase")
 STORED_BAR = 1795910400  # 2026-11-29 00:00 UTC
 HANDCHECKED = Path(__file__).parent / "fixtures/handchecked"
 
@@ -35,7 +44,7 @@ def test_fetch_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.host == COINMETRICS_HOST:
             coinmetrics.append(request.url.params)
-        if request.url.host in {FRED_HOST, CFTC_HOST, COINMETRICS_HOST, *HOSTS}:
+        if request.url.host in RECORDED_HOSTS:
             return recorded_response(request)
         if request.url.host == "www.bitstamp.net":
             params = request.url.params
@@ -66,18 +75,19 @@ def test_fetch_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
     outcomes = fetch_all(repo, data_root, config, factory, lambda: clock)
+    bar_series = [s for instrument in config.instruments.values() for s in instrument.series]
     assert [outcome.series_id for outcome in outcomes] == [
-        "BTC.spot.bitstamp",
-        "BTC.spot.coinbase",
+        *bar_series,
         *sorted(config.observations),
     ]
-    assert [outcome.n_payloads for outcome in outcomes] == [
+    payloads = {outcome.series_id: outcome.n_payloads for outcome in outcomes}
+    assert [payloads[series_id] for series_id in (*BTC_SERIES, *config.observations)] == [
         len(bitstamp),
         len(coinbase),
         *([1] * len(config.observations)),
     ]
     assert all(outcome.ok and outcome.error is None for outcome in outcomes)
-    assert len(clients) == 6
+    assert len(clients) == 8  # one client per source
     assert [set(intervals) for intervals in clients[:2]] == [
         {"www.bitstamp.net"},
         {"api.exchange.coinbase.com"},
@@ -134,7 +144,7 @@ def test_resumes_from_stored_data_not_fetch_time(
     bitstamp: list[httpx.QueryParams] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
-        if request.url.host in {FRED_HOST, CFTC_HOST, COINMETRICS_HOST, *HOSTS}:
+        if request.url.host in RECORDED_HOSTS:
             return recorded_response(request)
         if request.url.host == "api.exchange.coinbase.com":
             return httpx.Response(200, json=[])
@@ -172,7 +182,7 @@ def test_fetch_error_redacts_url_and_continues(
         return original_get(self, url, *args, **kwargs)
 
     def respond(request: httpx.Request) -> httpx.Response:
-        if request.url.host in {FRED_HOST, CFTC_HOST, COINMETRICS_HOST, *HOSTS}:
+        if request.url.host in RECORDED_HOSTS:
             return recorded_response(request)
         return httpx.Response(200, json=[])
 
@@ -185,9 +195,10 @@ def test_fetch_error_redacts_url_and_continues(
 
     monkeypatch.setattr(HttpClient, "get", get)
     config = load_config(repo)
-    failed, succeeded, *observations = fetch_all(repo, data_root, config, factory, lambda: clock)
-    assert {outcome.series_id for outcome in observations} == set(config.observations)
-    assert all(outcome.ok for outcome in observations)
+    failed, succeeded, *others = fetch_all(repo, data_root, config, factory, lambda: clock)
+    assert (failed.series_id, succeeded.series_id) == BTC_SERIES
+    assert set(config.observations) <= {outcome.series_id for outcome in others}
+    assert all(outcome.ok for outcome in others)
     assert not failed.ok and failed.n_payloads == 0
     assert failed.error and "api_key=***" in failed.error and credential not in failed.error
     assert succeeded.ok

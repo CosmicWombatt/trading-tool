@@ -70,6 +70,7 @@ class CoinMetricsAdapter:
             response = self._client.get(url, params=params, expect="json")
             try:
                 _, url = _page(response.content)
+                self.parse(response.content)
             except ParseError as error:
                 raise FetchError(
                     f"Invalid Coin Metrics page for {response.url_redacted}"
@@ -91,7 +92,8 @@ class CoinMetricsAdapter:
             values = {
                 field: parse_number(value, field)
                 for field, value in observation.items()
-                if field not in ("asset", "time")
+                # null: the metric did not exist yet that day (e.g. prices in 2009).
+                if field not in ("asset", "time") and value is not None
             }
             market_cap = values.get("CapMrktCurUSD")
             mvrv = values.get("CapMVRVCur")

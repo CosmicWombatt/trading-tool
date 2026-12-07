@@ -1,0 +1,321 @@
+# ASX full-day closures, as explicit dates. Used for the ASX 200 index (^AXJO) and STW.
+# Rules: New Year's Day and Australia Day (weekend -> Monday), Good Friday, Easter Monday, Anzac
+# Day (only when on a weekday), King's/Queen's Birthday (second Monday in June), Christmas and
+# Boxing Day (weekend -> next weekdays), plus special closures. Checked 2026-12-07 against Yahoo
+# ^AXJO 1992-11-23 to 2026-12-07 and STW.AX from 2008: every other weekday without a bar is a
+# Yahoo data gap (e.g. 2011-03-14, 2011-08-01), reported as a gap, not listed here.
+# Trading weekdays: Monday-Friday (default).
+from: 1992-01-01
+through: 2031-12-31
+holidays:
+  - 1992-01-01  # New Year's Day
+  - 1992-01-27  # Australia Day
+  - 1992-04-17  # Good Friday
+  - 1992-04-20  # Easter Monday
+  - 1992-06-08  # King's/Queen's Birthday
+  - 1992-12-25  # Christmas Day
+  - 1992-12-28  # Boxing Day (observed)
+  - 1993-01-01  # New Year's Day
+  - 1993-01-26  # Australia Day
+  - 1993-04-09  # Good Friday
+  - 1993-04-12  # Easter Monday
+  - 1993-06-14  # King's/Queen's Birthday
+  - 1993-12-27  # Christmas Day (observed)
+  - 1993-12-28  # Boxing Day (observed)
+  - 1994-01-03  # New Year's Day
+  - 1994-01-26  # Australia Day
+  - 1994-04-01  # Good Friday
+  - 1994-04-04  # Easter Monday
+  - 1994-04-25  # Anzac Day
+  - 1994-06-13  # King's/Queen's Birthday
+  - 1994-12-26  # Boxing Day
+  - 1994-12-27  # Christmas Day (observed)
+  - 1995-01-02  # New Year's Day
+  - 1995-01-26  # Australia Day
+  - 1995-04-14  # Good Friday
+  - 1995-04-17  # Easter Monday
+  - 1995-04-25  # Anzac Day
+  - 1995-06-12  # King's/Queen's Birthday
+  - 1995-12-25  # Christmas Day
+  - 1995-12-26  # Boxing Day
+  - 1996-01-01  # New Year's Day
+  - 1996-01-26  # Australia Day
+  - 1996-04-05  # Good Friday
+  - 1996-04-08  # Easter Monday
+  - 1996-04-25  # Anzac Day
+  - 1996-06-10  # King's/Queen's Birthday
+  - 1996-12-25  # Christmas Day
+  - 1996-12-26  # Boxing Day
+  - 1997-01-01  # New Year's Day
+  - 1997-01-27  # Australia Day
+  - 1997-03-28  # Good Friday
+  - 1997-03-31  # Easter Monday
+  - 1997-04-25  # Anzac Day
+  - 1997-06-09  # King's/Queen's Birthday
+  - 1997-12-25  # Christmas Day
+  - 1997-12-26  # Boxing Day
+  - 1998-01-01  # New Year's Day
+  - 1998-01-26  # Australia Day
+  - 1998-04-10  # Good Friday
+  - 1998-04-13  # Easter Monday
+  - 1998-06-08  # King's/Queen's Birthday
+  - 1998-12-25  # Christmas Day
+  - 1998-12-28  # Boxing Day (observed)
+  - 1999-01-01  # New Year's Day
+  - 1999-01-26  # Australia Day
+  - 1999-04-02  # Good Friday
+  - 1999-04-05  # Easter Monday
+  - 1999-06-14  # King's/Queen's Birthday
+  - 1999-12-27  # Christmas Day (observed)
+  - 1999-12-28  # Boxing Day (observed)
+  - 1999-12-31  # Y2K closure (no trading in Yahoo ^AXJO; not otherwise verified)
+  - 2000-01-03  # New Year's Day
+  - 2000-01-26  # Australia Day
+  - 2000-04-21  # Good Friday
+  - 2000-04-24  # Easter Monday
+  - 2000-04-25  # Anzac Day
+  - 2000-06-12  # King's/Queen's Birthday
+  - 2000-12-25  # Christmas Day
+  - 2000-12-26  # Boxing Day
+  - 2001-01-01  # New Year's Day
+  - 2001-01-26  # Australia Day
+  - 2001-04-13  # Good Friday
+  - 2001-04-16  # Easter Monday
+  - 2001-04-25  # Anzac Day
+  - 2001-06-11  # King's/Queen's Birthday
+  - 2001-12-25  # Christmas Day
+  - 2001-12-26  # Boxing Day
+  - 2002-01-01  # New Year's Day
+  - 2002-01-28  # Australia Day
+  - 2002-03-29  # Good Friday
+  - 2002-04-01  # Easter Monday
+  - 2002-04-25  # Anzac Day
+  - 2002-06-10  # King's/Queen's Birthday
+  - 2002-12-25  # Christmas Day
+  - 2002-12-26  # Boxing Day
+  - 2003-01-01  # New Year's Day
+  - 2003-01-27  # Australia Day
+  - 2003-04-18  # Good Friday
+  - 2003-04-21  # Easter Monday
+  - 2003-04-25  # Anzac Day
+  - 2003-06-09  # King's/Queen's Birthday
+  - 2003-12-25  # Christmas Day
+  - 2003-12-26  # Boxing Day
+  - 2004-01-01  # New Year's Day
+  - 2004-01-26  # Australia Day
+  - 2004-04-09  # Good Friday
+  - 2004-04-12  # Easter Monday
+  - 2004-06-14  # King's/Queen's Birthday
+  - 2004-12-27  # Christmas Day (observed)
+  - 2004-12-28  # Boxing Day (observed)
+  - 2005-01-03  # New Year's Day
+  - 2005-01-26  # Australia Day
+  - 2005-03-25  # Good Friday
+  - 2005-03-28  # Easter Monday
+  - 2005-04-25  # Anzac Day
+  - 2005-06-13  # King's/Queen's Birthday
+  - 2005-12-26  # Boxing Day
+  - 2005-12-27  # Christmas Day (observed)
+  - 2006-01-02  # New Year's Day
+  - 2006-01-26  # Australia Day
+  - 2006-04-14  # Good Friday
+  - 2006-04-17  # Easter Monday
+  - 2006-04-25  # Anzac Day
+  - 2006-06-12  # King's/Queen's Birthday
+  - 2006-12-25  # Christmas Day
+  - 2006-12-26  # Boxing Day
+  - 2007-01-01  # New Year's Day
+  - 2007-01-26  # Australia Day
+  - 2007-04-06  # Good Friday
+  - 2007-04-09  # Easter Monday
+  - 2007-04-25  # Anzac Day
+  - 2007-06-11  # King's/Queen's Birthday
+  - 2007-12-25  # Christmas Day
+  - 2007-12-26  # Boxing Day
+  - 2008-01-01  # New Year's Day
+  - 2008-01-28  # Australia Day
+  - 2008-03-21  # Good Friday
+  - 2008-03-24  # Easter Monday
+  - 2008-04-25  # Anzac Day
+  - 2008-06-09  # King's/Queen's Birthday
+  - 2008-12-25  # Christmas Day
+  - 2008-12-26  # Boxing Day
+  - 2009-01-01  # New Year's Day
+  - 2009-01-26  # Australia Day
+  - 2009-04-10  # Good Friday
+  - 2009-04-13  # Easter Monday
+  - 2009-06-08  # King's/Queen's Birthday
+  - 2009-12-25  # Christmas Day
+  - 2009-12-28  # Boxing Day (observed)
+  - 2010-01-01  # New Year's Day
+  - 2010-01-26  # Australia Day
+  - 2010-04-02  # Good Friday
+  - 2010-04-05  # Easter Monday
+  - 2010-04-26  # Anzac Day (observed)
+  - 2010-06-14  # King's/Queen's Birthday
+  - 2010-12-27  # Christmas Day (observed)
+  - 2010-12-28  # Boxing Day (observed)
+  - 2011-01-03  # New Year's Day
+  - 2011-01-26  # Australia Day
+  - 2011-04-22  # Good Friday
+  - 2011-04-25  # Anzac Day
+  - 2011-04-26  # Anzac Day (observed; Easter Monday fell on 25 April)
+  - 2011-06-13  # King's/Queen's Birthday
+  - 2011-12-26  # Boxing Day
+  - 2011-12-27  # Christmas Day (observed)
+  - 2012-01-02  # New Year's Day
+  - 2012-01-26  # Australia Day
+  - 2012-04-06  # Good Friday
+  - 2012-04-09  # Easter Monday
+  - 2012-04-25  # Anzac Day
+  - 2012-06-11  # King's/Queen's Birthday
+  - 2012-12-25  # Christmas Day
+  - 2012-12-26  # Boxing Day
+  - 2013-01-01  # New Year's Day
+  - 2013-01-28  # Australia Day
+  - 2013-03-29  # Good Friday
+  - 2013-04-01  # Easter Monday
+  - 2013-04-25  # Anzac Day
+  - 2013-06-10  # King's/Queen's Birthday
+  - 2013-12-25  # Christmas Day
+  - 2013-12-26  # Boxing Day
+  - 2014-01-01  # New Year's Day
+  - 2014-01-27  # Australia Day
+  - 2014-04-18  # Good Friday
+  - 2014-04-21  # Easter Monday
+  - 2014-04-25  # Anzac Day
+  - 2014-06-09  # King's/Queen's Birthday
+  - 2014-12-25  # Christmas Day
+  - 2014-12-26  # Boxing Day
+  - 2015-01-01  # New Year's Day
+  - 2015-01-26  # Australia Day
+  - 2015-04-03  # Good Friday
+  - 2015-04-06  # Easter Monday
+  - 2015-06-08  # King's/Queen's Birthday
+  - 2015-12-25  # Christmas Day
+  - 2015-12-28  # Boxing Day (observed)
+  - 2016-01-01  # New Year's Day
+  - 2016-01-26  # Australia Day
+  - 2016-03-25  # Good Friday
+  - 2016-03-28  # Easter Monday
+  - 2016-04-25  # Anzac Day
+  - 2016-06-13  # King's/Queen's Birthday
+  - 2016-12-26  # Boxing Day
+  - 2016-12-27  # Christmas Day (observed)
+  - 2017-01-02  # New Year's Day
+  - 2017-01-26  # Australia Day
+  - 2017-04-14  # Good Friday
+  - 2017-04-17  # Easter Monday
+  - 2017-04-25  # Anzac Day
+  - 2017-06-12  # King's/Queen's Birthday
+  - 2017-12-25  # Christmas Day
+  - 2017-12-26  # Boxing Day
+  - 2018-01-01  # New Year's Day
+  - 2018-01-26  # Australia Day
+  - 2018-03-30  # Good Friday
+  - 2018-04-02  # Easter Monday
+  - 2018-04-25  # Anzac Day
+  - 2018-06-11  # King's/Queen's Birthday
+  - 2018-12-25  # Christmas Day
+  - 2018-12-26  # Boxing Day
+  - 2019-01-01  # New Year's Day
+  - 2019-01-28  # Australia Day
+  - 2019-04-19  # Good Friday
+  - 2019-04-22  # Easter Monday
+  - 2019-04-25  # Anzac Day
+  - 2019-06-10  # King's/Queen's Birthday
+  - 2019-12-25  # Christmas Day
+  - 2019-12-26  # Boxing Day
+  - 2020-01-01  # New Year's Day
+  - 2020-01-27  # Australia Day
+  - 2020-04-10  # Good Friday
+  - 2020-04-13  # Easter Monday
+  - 2020-06-08  # King's/Queen's Birthday
+  - 2020-12-25  # Christmas Day
+  - 2020-12-28  # Boxing Day (observed)
+  - 2021-01-01  # New Year's Day
+  - 2021-01-26  # Australia Day
+  - 2021-04-02  # Good Friday
+  - 2021-04-05  # Easter Monday
+  - 2021-06-14  # King's/Queen's Birthday
+  - 2021-12-27  # Christmas Day (observed)
+  - 2021-12-28  # Boxing Day (observed)
+  - 2022-01-03  # New Year's Day
+  - 2022-01-26  # Australia Day
+  - 2022-04-15  # Good Friday
+  - 2022-04-18  # Easter Monday
+  - 2022-04-25  # Anzac Day
+  - 2022-06-13  # King's/Queen's Birthday
+  - 2022-09-22  # National Day of Mourning (Queen Elizabeth II)
+  - 2022-12-26  # Boxing Day
+  - 2022-12-27  # Christmas Day (observed)
+  - 2023-01-02  # New Year's Day
+  - 2023-01-26  # Australia Day
+  - 2023-04-07  # Good Friday
+  - 2023-04-10  # Easter Monday
+  - 2023-04-25  # Anzac Day
+  - 2023-06-12  # King's/Queen's Birthday
+  - 2023-12-25  # Christmas Day
+  - 2023-12-26  # Boxing Day
+  - 2024-01-01  # New Year's Day
+  - 2024-01-26  # Australia Day
+  - 2024-03-29  # Good Friday
+  - 2024-04-01  # Easter Monday
+  - 2024-04-25  # Anzac Day
+  - 2024-06-10  # King's/Queen's Birthday
+  - 2024-12-25  # Christmas Day
+  - 2024-12-26  # Boxing Day
+  - 2025-01-01  # New Year's Day
+  - 2025-01-27  # Australia Day
+  - 2025-04-18  # Good Friday
+  - 2025-04-21  # Easter Monday
+  - 2025-04-25  # Anzac Day
+  - 2025-06-09  # King's/Queen's Birthday
+  - 2025-12-25  # Christmas Day
+  - 2025-12-26  # Boxing Day
+  - 2026-01-01  # New Year's Day
+  - 2026-01-26  # Australia Day
+  - 2026-04-03  # Good Friday
+  - 2026-04-06  # Easter Monday
+  - 2026-06-08  # King's/Queen's Birthday
+  - 2026-12-25  # Christmas Day
+  - 2026-12-28  # Boxing Day (observed)
+  - 2027-01-01  # New Year's Day
+  - 2027-01-26  # Australia Day
+  - 2027-03-26  # Good Friday
+  - 2027-03-29  # Easter Monday
+  - 2027-06-14  # King's/Queen's Birthday
+  - 2027-12-27  # Christmas Day (observed)
+  - 2027-12-28  # Boxing Day (observed)
+  - 2028-01-03  # New Year's Day
+  - 2028-01-26  # Australia Day
+  - 2028-04-14  # Good Friday
+  - 2028-04-17  # Easter Monday
+  - 2028-04-25  # Anzac Day
+  - 2028-06-12  # King's/Queen's Birthday
+  - 2028-12-25  # Christmas Day
+  - 2028-12-26  # Boxing Day
+  - 2029-01-01  # New Year's Day
+  - 2029-01-26  # Australia Day
+  - 2029-03-30  # Good Friday
+  - 2029-04-02  # Easter Monday
+  - 2029-04-25  # Anzac Day
+  - 2029-06-11  # King's/Queen's Birthday
+  - 2029-12-25  # Christmas Day
+  - 2029-12-26  # Boxing Day
+  - 2030-01-01  # New Year's Day
+  - 2030-01-28  # Australia Day
+  - 2030-04-19  # Good Friday
+  - 2030-04-22  # Easter Monday
+  - 2030-04-25  # Anzac Day
+  - 2030-06-10  # King's/Queen's Birthday
+  - 2030-12-25  # Christmas Day
+  - 2030-12-26  # Boxing Day
+  - 2031-01-01  # New Year's Day
+  - 2031-01-27  # Australia Day
+  - 2031-04-11  # Good Friday
+  - 2031-04-14  # Easter Monday
+  - 2031-04-25  # Anzac Day
+  - 2031-06-09  # King's/Queen's Birthday
+  - 2031-12-25  # Christmas Day
+  - 2031-12-26  # Boxing Day

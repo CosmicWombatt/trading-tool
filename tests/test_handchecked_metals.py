@@ -16,64 +16,68 @@ METALS_WEEK = date(2024, 3, 25)
 NEW_YORK = ZoneInfo("America/New_York")
 
 
+# Hand-checked weeks. available_at here uses a 30-minute delay; test_phase1b3_config.py checks the
+# same weeks with the configured calendars and delays.
+CASES = [
+    (
+        "GLD",
+        "yahoo_GLD_2024-03-18_3w.json",
+        "tradable",
+        Session(NEW_YORK, time(9, 30), time(16)),
+        {GOOD_FRIDAY},
+        METALS_WEEK,
+        {
+            "bar_start": datetime(2024, 3, 25, 13, 30, tzinfo=UTC),
+            "bar_end": datetime(2024, 3, 28, 20, tzinfo=UTC),
+            "open": 201.19000244140625,
+            "high": 206.0500030517578,
+            "low": 200.97000122070312,
+            "close": 205.72000122070312,
+            "volume": 25023000,
+            "available_at": datetime(2024, 3, 28, 20, 30, tzinfo=UTC),
+        },
+    ),
+    (
+        "GC=F",
+        "yahoo_GC_2024-03-18_3w.json",
+        "futures",
+        Session(NEW_YORK, time(18), time(17)),
+        {GOOD_FRIDAY},
+        METALS_WEEK,
+        {
+            "bar_start": datetime(2024, 3, 24, 22, tzinfo=UTC),
+            "bar_end": datetime(2024, 3, 28, 21, tzinfo=UTC),
+            "open": 2166.60009765625,
+            "high": 2234.10009765625,
+            "low": 2164.39990234375,
+            "close": 2217.39990234375,
+            "volume": 695431,
+            "available_at": datetime(2024, 3, 28, 21, 30, tzinfo=UTC),
+        },
+    ),
+    (
+        "^AXJO",
+        "yahoo_AXJO_2024-03-18_3w.json",
+        "benchmark",
+        Session(ZoneInfo("Australia/Sydney"), time(10), time(16, 15)),
+        {GOOD_FRIDAY, EASTER_MONDAY},
+        EASTER_MONDAY,
+        {
+            "bar_start": datetime(2024, 4, 1, 23, tzinfo=UTC),
+            "bar_end": datetime(2024, 4, 5, 5, 15, tzinfo=UTC),
+            "open": 7896.89990234375,
+            "high": 7910.5,
+            "low": 7741.5,
+            "close": 7773.2998046875,
+            "volume": 2324000,
+            "available_at": datetime(2024, 4, 5, 5, 45, tzinfo=UTC),
+        },
+    ),
+]
+
+
 @pytest.mark.parametrize(
-    ("symbol", "fixture", "price_type", "session", "holidays", "week", "expected"),
-    [
-        (
-            "GLD",
-            "yahoo_GLD_2024-03-18_3w.json",
-            "tradable",
-            Session(NEW_YORK, time(9, 30), time(16)),
-            {GOOD_FRIDAY},
-            METALS_WEEK,
-            {
-                "bar_start": datetime(2024, 3, 25, 13, 30, tzinfo=UTC),
-                "bar_end": datetime(2024, 3, 28, 20, tzinfo=UTC),
-                "open": 201.19000244140625,
-                "high": 206.0500030517578,
-                "low": 200.97000122070312,
-                "close": 205.72000122070312,
-                "volume": 25023000,
-                "available_at": datetime(2024, 3, 28, 20, 30, tzinfo=UTC),
-            },
-        ),
-        (
-            "GC=F",
-            "yahoo_GC_2024-03-18_3w.json",
-            "futures",
-            Session(NEW_YORK, time(18), time(17)),
-            {GOOD_FRIDAY},
-            METALS_WEEK,
-            {
-                "bar_start": datetime(2024, 3, 24, 22, tzinfo=UTC),
-                "bar_end": datetime(2024, 3, 28, 21, tzinfo=UTC),
-                "open": 2166.60009765625,
-                "high": 2234.10009765625,
-                "low": 2164.39990234375,
-                "close": 2217.39990234375,
-                "volume": 695431,
-                "available_at": datetime(2024, 3, 28, 21, 30, tzinfo=UTC),
-            },
-        ),
-        (
-            "^AXJO",
-            "yahoo_AXJO_2024-03-18_3w.json",
-            "benchmark",
-            Session(ZoneInfo("Australia/Sydney"), time(10), time(16, 15)),
-            {GOOD_FRIDAY, EASTER_MONDAY},
-            EASTER_MONDAY,
-            {
-                "bar_start": datetime(2024, 4, 1, 23, tzinfo=UTC),
-                "bar_end": datetime(2024, 4, 5, 5, 15, tzinfo=UTC),
-                "open": 7896.89990234375,
-                "high": 7910.5,
-                "low": 7741.5,
-                "close": 7773.2998046875,
-                "volume": 2324000,
-                "available_at": datetime(2024, 4, 5, 5, 45, tzinfo=UTC),
-            },
-        ),
-    ],
+    ("symbol", "fixture", "price_type", "session", "holidays", "week", "expected"), CASES
 )
 def test_handchecked_holiday_week(
     symbol: str,

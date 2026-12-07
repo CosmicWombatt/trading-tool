@@ -104,7 +104,8 @@ class DukascopyAdapter:
             period, path = start.isoformat(), f"{month_path}/{start.day:02d}"
 
         url = f"https://{_HOST}/datafeed/{symbol}/{path}/BID_candles_{kind}_1.bi5"
-        response = self._client.get(url)
+        # Dukascopy throttles bursts for a minute or more: wait 60, 120, then 240 s between retries.
+        response = self._client.get(url, retry_delay_s=60.0)
         ext = f"{symbol}.{period}.{kind}.bi5"
         try:
             self.parse(response.content, ext)
