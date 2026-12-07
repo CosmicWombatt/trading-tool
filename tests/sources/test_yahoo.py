@@ -1,20 +1,21 @@
 import json
 import logging
 from collections.abc import Callable, Iterator
-from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
 
-from tt.config import load_config
+from tt.config import BarCalendar, Instrument, Series, Session
+from tt.data_update import _payload_clock
 from tt.sources.base import DAILY_BARS_SCHEMA, ParseError
 from tt.sources.http import FetchError, HttpClient
 from tt.sources.registry import get_adapter, get_parser, min_interval_s
+from tt.store.curate import ParsedRaw, curate_bars
 
-ROOT = Path(__file__).parents[2]
-FIXTURES = ROOT / "tests/fixtures"
+FIXTURES = Path(__file__).parents[1] / "fixtures"
 GLD = FIXTURES / "handchecked/yahoo_GLD_2024-03-18_3w.json"
 STW = FIXTURES / "sources/yahoo_STW_2025-10-20_null.json"
 IAU = FIXTURES / "sources/yahoo_IAU_2021-05-17_split.json"
@@ -22,6 +23,24 @@ UNKNOWN = FIXTURES / "sources/yahoo_unknown.json"
 FETCHED_AT = datetime(2024, 4, 10, tzinfo=UTC)
 START = date(2024, 3, 18)
 END = date(2024, 4, 5)
+NYSE = Session(ZoneInfo("America/New_York"), time(9, 30), time(16))
+SPLIT_DAY = date(2021, 5, 24)
+
+
+def _series(symbol: str, session: Session = NYSE) -> Series:
+    return Series(
+        id=f"{symbol}.tradable.yahoo",
+        instrument=symbol,
+        type="tradable",
+        source="yahoo",
+        symbol=symbol,
+        price="close",
+        ccy="USD",
+        units="shares",
+        calendar="nyse",
+        session=session,
+        weekend="keep",
+    )
 
 
 @pytest.fixture
@@ -114,8 +133,7 @@ def test_fetch_request(
     encoded: bytes,
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    series = load_config(ROOT).instruments["BTC"].series["BTC.spot.bitstamp"]
-    series = replace(series, source="yahoo", symbol=symbol)
+    series = _series(symbol)
     body = GLD.read_bytes()
     client, requests = mock_yahoo(body)
     payloads = get_adapter("yahoo", client, lambda: FETCHED_AT).fetch(series, START, END)
@@ -149,12 +167,64 @@ def test_invalid_body_is_a_fetch_error(
     with pytest.raises(ParseError):
         get_parser("yahoo")(content)
 
-    series = load_config(ROOT).instruments["BTC"].series["BTC.spot.bitstamp"]
-    series = replace(series, source="yahoo", symbol="UNKNOWN")
+    series = _series("UNKNOWN")
     client, requests = mock_yahoo(content)
     with pytest.raises(FetchError):
         get_adapter("yahoo", client, lambda: FETCHED_AT).fetch(series, START, END)
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("stamps", "error"),
+    [
+        ([datetime(2024, 3, 26, tzinfo=UTC)], "outside its session"),
+        (
+            [datetime(2024, 3, 25, 13, 30, tzinfo=UTC), datetime(2024, 3, 25, 19, tzinfo=UTC)],
+            "duplicate trading date",
+        ),
+    ],
+)
+def test_fetch_rejects_invalid_session_stamps(
+    mock_yahoo: Callable[..., tuple[HttpClient, list[httpx.Request]]],
+    stamps: list[datetime],
+    error: str,
+) -> None:
+    content = _chart([int(stamp.timestamp()) for stamp in stamps])
+    assert get_parser("yahoo")(content).height == len(stamps)
+    client, requests = mock_yahoo(content)
+    with pytest.raises(FetchError, match=error):
+        get_adapter("yahoo", client, lambda: FETCHED_AT).fetch(_series("GLD"), START, END)
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("symbol", "session", "fixture"),
+    [
+        (
+            "GC=F",
+            Session(ZoneInfo("America/New_York"), time(18), time(17)),
+            FIXTURES / "handchecked/yahoo_GC_2024-03-18_3w.json",
+        ),
+        (
+            "^AXJO",
+            Session(ZoneInfo("Australia/Sydney"), time(10), time(16, 15)),
+            FIXTURES / "handchecked/yahoo_AXJO_2024-03-18_3w.json",
+        ),
+        ("STW.AX", Session(ZoneInfo("Australia/Sydney"), time(10), time(16, 15)), STW),
+    ],
+)
+def test_fetch_accepts_fixture_session_stamps(
+    mock_yahoo: Callable[..., tuple[HttpClient, list[httpx.Request]]],
+    symbol: str,
+    session: Session,
+    fixture: Path,
+) -> None:
+    body = fixture.read_bytes()
+    client, _ = mock_yahoo(body)
+    (payload,) = get_adapter("yahoo", client, lambda: FETCHED_AT).fetch(
+        _series(symbol, session), START, END
+    )
+    assert payload.content == body
 
 
 @pytest.mark.parametrize(
@@ -165,8 +235,7 @@ def test_fetch_split_history(
     start: date,
     periods: list[str],
 ) -> None:
-    series = load_config(ROOT).instruments["BTC"].series["BTC.spot.bitstamp"]
-    series = replace(series, source="yahoo", symbol="IAU")
+    series = _series("IAU")
     window = IAU.read_bytes()
     # The full history also reports the split. Distinct bytes verify the return order.
     bodies = [window, window + b"\n"][: len(periods)]
@@ -180,12 +249,57 @@ def test_fetch_split_history(
     assert [payload.content for payload in payloads] == bodies
 
 
-def test_invalid_split_history_fails_the_fetch(
+def test_full_history_close_wins_after_split(
     mock_yahoo: Callable[..., tuple[HttpClient, list[httpx.Request]]],
 ) -> None:
-    series = load_config(ROOT).instruments["BTC"].series["BTC.spot.bitstamp"]
-    series = replace(series, source="yahoo", symbol="IAU")
-    client, requests = mock_yahoo(IAU.read_bytes(), UNKNOWN.read_bytes())
+    series = _series("IAU")
+    instrument = Instrument(
+        id=series.instrument,
+        calendar=series.calendar,
+        session=series.session,
+        timeframes=("1d",),
+        history_start=None,
+        series={series.id: series},
+        cross_check=(),
+        fill_series=series.id,
+    )
+    calendar = BarCalendar(frozenset(), frozenset(range(5)))
+    window = IAU.read_bytes()
+    history = json.loads(window)
+    result = history["chart"]["result"][0]
+    split_stamp = datetime(2021, 5, 24, 13, 30, tzinfo=UTC)
+    index = result["timestamp"].index(int(split_stamp.timestamp()))
+    closes = result["indicators"]["quote"][0]["close"]
+    full_history_close = 35.9
+    assert closes[index] != full_history_close
+    closes[index] = full_history_close
+    client, _ = mock_yahoo(window, json.dumps(history).encode())
+    clock = _payload_clock(lambda: FETCHED_AT, None)
+    payloads = get_adapter("yahoo", client, clock).fetch(
+        series, date(2021, 5, 17), date(2021, 5, 28)
+    )
+    first, second = payloads
+    assert first.fetched_at < second.fetched_at
+    parse = get_parser("yahoo")
+    raw = [
+        ParsedRaw(payload.fetched_at, payload.request_url_redacted, parse(payload.content))
+        for payload in payloads
+    ]
+    curated = curate_bars(series, instrument, calendar, delay_minutes=30, raw=raw)
+    daily = curated.filter(timeframe="1d", label_date=SPLIT_DAY)
+    assert daily["close"].item() == full_history_close
+
+
+@pytest.mark.parametrize(
+    "history_body",
+    [UNKNOWN.read_bytes(), _chart([int(datetime(2021, 5, 25, tzinfo=UTC).timestamp())])],
+)
+def test_invalid_split_history_fails_the_fetch(
+    mock_yahoo: Callable[..., tuple[HttpClient, list[httpx.Request]]],
+    history_body: bytes,
+) -> None:
+    series = _series("IAU")
+    client, requests = mock_yahoo(IAU.read_bytes(), history_body)
     with pytest.raises(FetchError):
         get_adapter("yahoo", client, lambda: FETCHED_AT).fetch(
             series, date(2021, 5, 17), date(2021, 5, 28)

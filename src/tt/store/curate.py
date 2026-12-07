@@ -13,8 +13,10 @@ from tt.calendar import (
     ONE_DAY,
     cftc_available_at,
     check_coverage,
+    check_session_stamp,
     fred_available_at,
     session_bounds,
+    trading_date,
 )
 from tt.config import BarCalendar, Config, Instrument, ObservationSeries, Releases, Series
 from tt.sources.base import DAILY_BARS_SCHEMA
@@ -49,9 +51,6 @@ OBSERVATIONS_SCHEMA = pl.Schema(
         "quality": pl.Utf8,
     }
 )
-
-# How long after a session's close a vendor's source timestamp may fall (ARCHITECTURE.md §4.5).
-LATE_STAMP_ALLOWANCE = timedelta(hours=1)
 
 _PRICE_TYPES = frozenset({"spot", "tradable", "benchmark", "futures"})
 
@@ -107,33 +106,20 @@ def _completed_daily(
     completed = []
     for payload in sorted(raw, key=lambda item: (item.fetched_at, item.name)):
         source_starts = payload.bars["bar_start"].dt.convert_time_zone("UTC")
-        local = source_starts.dt.convert_time_zone(session.timezone.key)
-        labels = local.dt.date()
-        if session.close is not None and session.open >= session.close:
-            # A stamp at or after the open belongs to the session that closes the next day.
-            labels = (
-                pl.select(
-                    pl.when(local.dt.time() >= session.open)
-                    .then(labels + pl.duration(days=1))
-                    .otherwise(labels)
-                )
-                .to_series()
-                .alias(labels.name)
-            )
-
-        opens, closes = [], []
-        for day, stamp in zip(labels, source_starts, strict=True):
+        dates, opens, closes = [], [], []
+        for stamp in source_starts:
+            day = trading_date(stamp, session)
             check_coverage(day, calendar.first, calendar.through)
-            start, end = session_bounds(day, session)
-            # Vendors may stamp a bar after its close (Yahoo: the newest ASX bar at 16:25).
-            if not start <= stamp < end + LATE_STAMP_ALLOWANCE:
-                raise ValueError(
-                    f"{payload.name}: source timestamp {stamp.isoformat()} is outside its "
-                    f"session for {day}"
-                )
+            try:
+                start, end = check_session_stamp(stamp, day, session)
+            except ValueError as error:
+                raise ValueError(f"{payload.name}: {error}") from error
+            dates.append(day)
             opens.append(start)
             closes.append(end)
+        labels = pl.Series("label_date", dates, dtype=pl.Date)
         bar_starts = pl.Series("bar_start", opens, dtype=BARS_SCHEMA["bar_start"])
+        # Python datetimes truncate nanoseconds, so check exact midnight at the source precision.
         if midnight_to_midnight and (source_starts != bar_starts.cast(source_starts.dtype)).any():
             raise ValueError(
                 f"{payload.name}: bar_start must be at 00:00:00 {session.timezone.key}"
@@ -145,10 +131,13 @@ def _completed_daily(
             raise ValueError(f"{payload.name}: payload contains {detail}")
         daily = payload.bars.select(DAILY_BARS_SCHEMA.names()).with_columns(
             bar_starts,
-            labels.alias("label_date"),
+            labels,
             pl.Series("bar_end", closes, dtype=BARS_SCHEMA["bar_end"]),
         )
-        completed.append(daily.filter(pl.col("bar_end") <= payload.fetched_at))
+        # A bar counts only once its available_at has passed: until then the vendor's close may
+        # still be provisional (ARCHITECTURE.md §4.5).
+        delay = timedelta(minutes=delay_minutes)
+        completed.append(daily.filter(pl.col("bar_end") + delay <= payload.fetched_at))
 
     daily = pl.concat(completed).unique("label_date", keep="last").sort("label_date")
     if series.weekend == "fold":

@@ -121,7 +121,12 @@ def test_bitstamp_weekly_weekend(btc: Instrument, bitstamp_raw: ParsedRaw) -> No
 
 @pytest.mark.parametrize(
     ("fetched_at", "count", "last_day"),
-    [(_utc(2024, 3, 14, hour=12), 13, 13), (_utc(2024, 3, 15), 14, 14)],
+    [
+        (_utc(2024, 3, 14, hour=12), 13, 13),
+        # The 14 March bar ends at midnight and is available 5 minutes later (bitstamp delay).
+        (_utc(2024, 3, 15, 0, 4), 13, 13),
+        (_utc(2024, 3, 15, 0, 5), 14, 14),
+    ],
 )
 def test_drop_unfinished_daily_bars(
     btc: Instrument, bitstamp_raw: ParsedRaw, fetched_at: datetime, count: int, last_day: int
@@ -600,6 +605,18 @@ def test_asx_uses_sydney_dates_and_dst(market_config: Config) -> None:
         _utc(2024, 4, 8, 6, 15),
     )
     assert _labelled_bar(bars, "1M", date(2024, 3, 1))["bar_end"] == _utc(2024, 3, 28, 5, 15)
+
+
+def test_bar_kept_only_once_its_available_at_has_passed(market_config: Config) -> None:
+    # Vendors publish the official close late (Yahoo's delayed ASX feed after the auction), so a
+    # bar fetched between its close and close + delay may hold a provisional close.
+    thursday = NYSE_ROWS[3]
+    early = _market_bars(market_config, "nyse", _market_raw([thursday], _utc(2024, 3, 28, 20, 20)))
+    assert _timeframe(early, "1d").is_empty()
+    on_time = _market_bars(
+        market_config, "nyse", _market_raw([thursday], _utc(2024, 3, 28, 20, 30))
+    )
+    assert _timeframe(on_time, "1d")["label_date"].to_list() == [date(2024, 3, 28)]
 
 
 def test_comex_evening_stamp_belongs_to_next_session(market_config: Config) -> None:

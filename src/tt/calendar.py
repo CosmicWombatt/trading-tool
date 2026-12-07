@@ -6,6 +6,18 @@ from datetime import UTC, date, datetime, time, timedelta
 from tt.config import Config, Releases, Session
 
 ONE_DAY = timedelta(days=1)
+# Vendors may stamp a bar after its close (Yahoo: the newest ASX bar at 16:25).
+LATE_STAMP_ALLOWANCE = timedelta(hours=1)
+
+
+def trading_date(stamp: datetime, session: Session) -> date:
+    """Return the local trading date identified by the source timestamp."""
+    local = stamp.astimezone(session.timezone)
+    day = local.date()
+    if session.close is not None and session.open >= session.close and local.time() >= session.open:
+        # An overnight session is labelled with the date on which it closes.
+        day += ONE_DAY
+    return day
 
 
 def session_bounds(day: date, session: Session) -> tuple[datetime, datetime]:
@@ -22,6 +34,16 @@ def session_bounds(day: date, session: Session) -> tuple[datetime, datetime]:
         datetime.combine(first, session.open, session.timezone).astimezone(UTC),
         datetime.combine(last, close, session.timezone).astimezone(UTC),
     )
+
+
+def check_session_stamp(stamp: datetime, day: date, session: Session) -> tuple[datetime, datetime]:
+    """Validate the source timestamp and return its session's UTC bounds."""
+    start, end = session_bounds(day, session)
+    if not start <= stamp < end + LATE_STAMP_ALLOWANCE:
+        raise ValueError(f"source timestamp {stamp.isoformat()} is outside its session for {day}")
+    if session.open == time.min and session.close is None and stamp != start:
+        raise ValueError(f"bar_start must be at 00:00:00 {session.timezone.key}")
+    return start, end
 
 
 def check_coverage(day: date, calendar_from: date | None, through: date | None) -> None:

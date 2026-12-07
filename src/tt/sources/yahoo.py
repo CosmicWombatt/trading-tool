@@ -6,7 +6,8 @@ from urllib.parse import quote
 
 import polars as pl
 
-from tt.config import Secrets, Series
+from tt.calendar import check_session_stamp, trading_date
+from tt.config import Secrets, Series, Session
 from tt.sources.base import (
     DailyBar,
     ParseError,
@@ -95,14 +96,16 @@ class YahooAdapter:
         period1 = int(datetime.combine(start, time.min, UTC).timestamp())
         period2 = int(datetime.combine(end + timedelta(days=1), time.min, UTC).timestamp())
 
-        payload, has_splits = self._fetch_chart(url, period1, period2)
+        payload, has_splits = self._fetch_chart(url, period1, period2, series.session)
         # Yahoo adjusts closes for splits across the entire history.
         if has_splits and period1 != 0:
-            history, _ = self._fetch_chart(url, 0, period2)
+            history, _ = self._fetch_chart(url, 0, period2, series.session)
             return [payload, history]
         return [payload]
 
-    def _fetch_chart(self, url: str, period1: int, period2: int) -> tuple[RawPayload, bool]:
+    def _fetch_chart(
+        self, url: str, period1: int, period2: int, session: Session
+    ) -> tuple[RawPayload, bool]:
         response = self._client.get(
             url,
             params={
@@ -116,8 +119,15 @@ class YahooAdapter:
         )
         try:
             result = _chart_result(parse_json(response.content))
-            _parse_bars(result)
-        except ParseError as error:
+            bars = _parse_bars(result)
+            dates: set[date] = set()
+            for stamp in bars["bar_start"]:
+                day = trading_date(stamp, session)
+                check_session_stamp(stamp, day, session)
+                if day in dates:
+                    raise ValueError(f"duplicate trading date {day}")
+                dates.add(day)
+        except (ValueError, OverflowError) as error:
             raise FetchError(f"Invalid Yahoo chart: {error} for {response.url_redacted}") from error
 
         events = result.get("events")
