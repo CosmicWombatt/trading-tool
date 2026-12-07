@@ -186,3 +186,20 @@ Cross-checks: none of these pairs is like for like (spot vs ETF vs futures), so 
 - The World Bank file link changes each month; the adapter must read the current link from the commodity markets page or the owner must update config.
 - FRED series with copyright notes (`VIXCLS`, `SP500`, `NASDAQ100`, `PCOPPUSDM`) are personal use only; nothing in this project redistributes them.
 - No source tested needs a key except FRED. Tiingo's free tier forbids storage, so `TIINGO_API_KEY` is not needed.
+
+## Phase 1b.3 checks (2026-12-07)
+
+Probed from WSL with scripted requests; the decisions are in PRD §8.
+
+| Source | Check | Result |
+| --- | --- | --- |
+| Dukascopy XAUUSD | Hourly candles for May 2025 aggregated into UTC days against the 2025 day file; minute candles for 2025-05-05 against the same | Identical open, high, low and close on every day once zero-volume flat placeholder candles are dropped (volumes agree to float32 precision). Day candles are UTC midnight to midnight. |
+| Dukascopy XAUUSD | Weekday candles with zero volume, 1999–2010 | 1999–2002: closed on US holidays and on some other days, volume about 100 times later levels; looks like a different underlying feed. From 2003: volume on every weekday, including 25 December, 1 January and Good Friday. Spot history therefore starts 2003-01-01 and the spot-metals calendar has no weekday holidays. |
+| Dukascopy | Throttling | HTTP 503 or 429 after two to six quick requests, lasting about a minute; occasional dropped connections. 20 seconds between requests gets most files through. Year files are not published for the current year, month files not for the current month. |
+| Yahoo `GC=F` | Daily bars against Yahoo 1-hour bars, 2026-12-01 to 2026-12-04 | Daily open, high and low equal the 18:00–17:00 New York (CME trade date) aggregate, not the calendar day (2026-12-01: daily low 3613.1 = trade-day low; calendar-day low 3594.8). The daily close is the settlement price. |
+| Yahoo | Trading days against holiday rules | NYSE rules match every GLD and SLV trading day 2004-11-18 to 2026-12-04. `^AXJO` (from 1992-11-23) and `STW.AX` match the ASX rules apart from special closures (1999-12-31, 2010-04-26, 2011-04-26, 2022-09-22) and Yahoo data gaps (e.g. 2011-03-14, 2011-08-01, 2025-10-24 for STW). `GC=F` and `SI=F` have no bar on NYSE holidays (six exceptions since 2000). |
+| Yahoo | Timestamps in full histories | GLD, IAU, SLV 09:30 New York; `GC=F`, `SI=F` 00:00, 07:20 or 09:30 New York; `^AXJO` 10:00, newest bar 16:25 Sydney; `STW.AX` 10:00, newest bar 15:59 Sydney. Closes are split-adjusted (IAU 2010 and 2021, SLV 2008 splits); dividends listed separately. |
+| Yahoo | User-Agent | The default httpx User-Agent gets HTTP 429; `Mozilla/5.0` gets 200. The adapter sends `Mozilla/5.0`. |
+| Coin Metrics | Licence | The Community terms page redirects to Talos; the API documentation has no terms. The `coinmetrics/data` repository README: "Data is made available under the CC BY-NC 4.0 license." The owner accepts this for private, non-commercial use. |
+| Coin Metrics | Day convention | `time` = D is the UTC day ending 00:00 on D+1: PriceUSD for 2024-03-29 is 69917.04 against Coinbase and Bitstamp closes of 69903 for that UTC day. Realised cap and price are curated as fields `realised_cap_derived` and `realised_price_derived` of `BTC.onchain.coinmetrics`. |
+| World Bank | Publication | The file updated 2026-12-02 already held November 2026. The xlsx link is read from the commodity markets page. |

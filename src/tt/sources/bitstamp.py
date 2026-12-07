@@ -47,7 +47,7 @@ class BitstampAdapter:
         return payloads
 
     @staticmethod
-    def parse(content: bytes) -> pl.DataFrame:
+    def parse(content: bytes, name: str = "") -> pl.DataFrame:
         body = parse_json(content)
         if not isinstance(body, dict) or "errors" in body or "code" in body:
             raise ParseError("Expected a Bitstamp candles response")

@@ -109,6 +109,13 @@ class CftcReleases:
     business_days_after: int
     overrides: tuple[Override, ...]
     backfills: dict[str, Backfill]
+    calendar_from: date | None = None
+
+
+@dataclass(frozen=True)
+class WorldBankReleases:
+    calendar: str
+    business_days_after: int
 
 
 @dataclass(frozen=True)
@@ -118,6 +125,7 @@ class Releases:
     fred_early_window_days: int
     cftc: CftcReleases
     coinmetrics_delay_hours: int | None = None
+    worldbank: WorldBankReleases | None = None
 
 
 @dataclass(frozen=True)
@@ -516,6 +524,11 @@ def _load_cftc_releases(file: _ConfigFile, value: object) -> CftcReleases:
         ),
         overrides=_load_overrides(file, data.get("overrides"), f"{key}.overrides"),
         backfills=backfills,
+        calendar_from=(
+            file.date(data["calendar_from"], f"{key}.calendar_from")
+            if "calendar_from" in data
+            else None
+        ),
     )
 
 
@@ -531,6 +544,16 @@ def _load_releases(file: _ConfigFile) -> Releases:
         coinmetrics_delay = file.expect(coinmetrics.get("delay_hours"), int, key)
         if coinmetrics_delay < 0:
             raise file.error(key, "must be non-negative")
+    worldbank = None
+    if "worldbank" in data:
+        key = "releases.worldbank"
+        rule = file.mapping(data["worldbank"], key)
+        worldbank = WorldBankReleases(
+            calendar=file.string(rule.get("calendar"), f"{key}.calendar"),
+            business_days_after=file.positive_int(
+                rule.get("business_days_after"), f"{key}.business_days_after"
+            ),
+        )
     return Releases(
         timezone=zone,
         fred_times={
@@ -542,6 +565,7 @@ def _load_releases(file: _ConfigFile) -> Releases:
         ),
         cftc=_load_cftc_releases(file, data.get("cftc")),
         coinmetrics_delay_hours=coinmetrics_delay,
+        worldbank=worldbank,
     )
 
 
@@ -626,6 +650,21 @@ def load_config(root: Path) -> Config:
         if calendars[calendar].first is None or calendars[calendar].through is None:
             raise curation_file.error(
                 "releases.cftc.calendar", f"calendar {calendar!r} requires both from and through"
+            )
+        if releases.worldbank is not None:
+            calendar = releases.worldbank.calendar
+            if calendar not in calendars:
+                raise curation_file.error(
+                    "releases.worldbank.calendar", f"unknown calendar {calendar!r}"
+                )
+            if calendars[calendar].first is None or calendars[calendar].through is None:
+                raise curation_file.error(
+                    "releases.worldbank.calendar",
+                    f"calendar {calendar!r} requires both from and through",
+                )
+        elif any(series.source == "worldbank" for series in observations.values()):
+            raise curation_file.error(
+                "releases.worldbank", "required when World Bank observations are configured"
             )
         cftc_datasets = {item.dataset for item in observations.values() if item.source == "cftc"}
         for dataset in releases.cftc.backfills:

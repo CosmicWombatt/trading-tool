@@ -121,11 +121,11 @@ Series of different types are never compared, substituted or forward-filled into
 ```python
 class SourceAdapter(Protocol):
     name: str
-    def fetch(self, series: Series, start: date, end: date) -> list[RawPayload]: ...  # one payload per HTTP response
-    def parse(self, content: bytes) -> pl.DataFrame: ...                           # pure; no clock, no network
+    def fetch(self, series: Series | ObservationSeries, start: date | None, end: date) -> Iterable[RawPayload]: ...
+    def parse(self, content: bytes, name: str = "") -> pl.DataFrame: ...
 ```
 
-Each adapter lives in `src/tt/sources/<name>.py` and exposes `ADAPTER`; the source name in config selects the module, so adding a source touches one file plus config (FR-D1). Adapters only fetch and parse. Rate limits, retries and credential redaction live in a shared HTTP helper. A response that is HTML when CSV/JSON was expected is a fetch failure, not data.
+Each adapter lives in `src/tt/sources/<name>.py` and exposes `ADAPTER`; the source name in config selects the module, so adding a source touches one file plus config (FR-D1). Adapters yield or return one payload per successful data response. Parsers are pure and receive the raw filename. Rate limits, retries and credential redaction live in a shared HTTP helper. HTML responses are fetch failures for data requests. `expect="html"` is reserved for pages that link to downloadable data. Those pages are never stored.
 
 ### 4.4 Raw files and manifest
 
@@ -158,10 +158,10 @@ Curated bars are completed bars only: a bar whose `available_at` (`bar_end` + th
 | Column | Meaning |
 | --- | --- |
 | series_id | e.g. `US.macro.CPIAUCSL`, `XAU.positioning.cftc` |
-| field | `value` for FRED series; the curated field name for CFTC (e.g. `managed_money_long`) |
+| field | `value` for FRED and World Bank series; the curated field name for CFTC and Coin Metrics (e.g. `managed_money_long`, `mvrv`) |
 | period_date | the date the source gives the observation (FRED `date`; CFTC position date) |
 | period_end | last day the period covers: `period_date` for daily and weekly series, the month's last day for monthly |
-| vintage | date this value became current: the ALFRED vintage date (FRED), the release date (CFTC first values) or the fetch date or the day after the first value's vintage, whichever is later (CFTC corrections) |
+| vintage | date this value became current: the ALFRED vintage date (FRED), the release date (first values from release rules: CFTC, Coin Metrics, World Bank) or the fetch date or the day after the first value's vintage, whichever is later (their corrections) |
 | value | Float64; null means the source withdrew the value in this vintage (FRED `.`) |
 | available_at | UTC time the vintage is knowable |
 | estimated | true when `available_at` is an estimate or a conservative bound rather than a recorded release |
@@ -174,6 +174,8 @@ Vintages are built per (series_id, field, period_date) by ordering every row fro
 - **Bars:** per-source delay (e.g. BTC daily: bar_end + 5 min).
 - **FRED/ALFRED:** each row's ALFRED `realtime_start` is its vintage. FRED reports a realtime start no earlier than the requested window's start, so a row repeated from an earlier window collapses into its first vintage. `available_at` = vintage date at the series' configured release time, or 00:00 on the next day when no time is configured. An observation is *pre-vintage* when its `period_date` is before the series' first vintage date (the earliest `realtime_start` across all its rows). The first vintage row of a pre-vintage observation gets `available_at = min(first seen date, period_end + L days)` at the release time, `estimated = true`, where "first seen" is the observation's earliest `realtime_start` and L is the longest `first seen − period_end` (days) among observations that are not pre-vintage, whose earliest row has a value, and that were first seen within `early_window_days` of the first vintage date (if there are none, L is not used and `available_at` is the first seen date). Later vintages of the same observation use their own vintage date. L per series is written to `quality.json`. A series marked `alfred: false` (the S&P 500, which ALFRED does not hold) is fetched as current values only, with no `realtime_start`/`realtime_end`; every observation counts as pre-vintage with L = 0, so its first row is available at 00:00 New York on the day after `period_end` (or its first seen date, if earlier) and is estimated. `quality.json` notes `alfred: false` for it. Finally, no FRED row is available before 00:00 New York on the day after its `period_end`: a computed `available_at` earlier than that is raised to it and the row is marked estimated (ALFRED dates some rows before their period ends, e.g. VIXCLS values for Monday holidays carry the previous Friday's vintage).
 - **CFTC:** the first value of a report is available at `time` on the `business_days_after`-th day after the position date that is a weekday and not in the configured holiday calendar. An `exact` override replaces that date; a `not_before` override or dataset backfill raises it to at least that date and sets `estimated`. A position date after the calendar's `through` date fails the build. A value that changes in a later fetch is a correction and a new vintage: `vintage` = the later of that payload's fetch date (UTC) and the day after the first value's vintage, so a correction never shares or precedes the first value's vintage; `available_at` = the later of the release time and the payload's `fetched_at`; `estimated` only when the release time was estimated and is not earlier than `fetched_at`. When several fetches give a correction the same vintage, the latest fetch wins and an intermediate value from that day is dropped (no look-ahead, but that value's brief window is lost). `missing_fields` lists a configured field only when no payload supplies it for that position date. Values differing only in a later fetch are corrections the source made; the first value seen keeps its release time even if the source had corrected it before our first fetch.
+- **Coin Metrics** (on-chain, PRD §8): a value for UTC day D is available at 00:00 UTC on D+1 plus `releases.coinmetrics.delay_hours` (24, so 00:00 UTC on D+2), `estimated`; its vintage is that UTC date. A row for a day that had not ended (00:00 UTC on D+1) when its payload was fetched is ignored. Corrections, vintages and `missing_fields` follow the CFTC rule above, with UTC dates. `realised_cap_derived` (`CapMrktCurUSD / CapMVRVCur`) and `realised_price_derived` (that divided by `SplyCur`) are computed by the parser from the same API row, only when all inputs are present and the divisor is non-zero.
+- **World Bank Pink Sheet** (`monthly_context`, PRD §8): a month's first value is available at 00:00 New York on the day after the `business_days_after`-th (3) US federal business day after the month's end, `estimated`; its vintage is that business day. If a fetch made after the estimated release time, and before the first fetch that contains the month, lacks it, the month's first value is known only from the first fetch that contains it (Claude, 2026-12-07; the owner may revisit). Corrections follow the CFTC rule.
 
 ### 4.6 Snapshots
 

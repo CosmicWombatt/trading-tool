@@ -114,7 +114,8 @@ def test_request(start: date | None, start_time: str | None) -> None:
 
     assert min_interval_s("coinmetrics") == {"community-api.coinmetrics.io": 1.0}
     with closing(HttpClient(httpx.MockTransport(respond))) as client:
-        payloads = get_adapter("coinmetrics", client, lambda: FETCHED_AT).fetch(series, start, END)
+        adapter = get_adapter("coinmetrics", client, lambda: FETCHED_AT)
+        payloads = list(adapter.fetch(series, start, END))
     assert len(payloads) == 1
 
 
@@ -132,7 +133,7 @@ def test_follows_next_page_url_verbatim() -> None:
     stamps = iter([FETCHED_AT, FETCHED_AT.replace(hour=7)])
     with closing(HttpClient(httpx.MockTransport(respond))) as client:
         adapter = get_adapter("coinmetrics", client, lambda: next(stamps))
-        payloads = adapter.fetch(series, START, END)
+        payloads = list(adapter.fetch(series, START, END))
     assert len(requests) == len(payloads) == 2
     assert requests[1] == json.loads(first)["next_page_url"]
     assert [payload.content for payload in payloads] == [first, last]

@@ -17,6 +17,7 @@ from tt.calendar import (
     fred_available_at,
     session_bounds,
     trading_date,
+    worldbank_release,
 )
 from tt.config import BarCalendar, Config, Instrument, ObservationSeries, Releases, Series
 from tt.sources.base import DAILY_BARS_SCHEMA
@@ -291,41 +292,66 @@ def _release_observations(
 ) -> tuple[list[_Observation], dict[str, object]]:
     dataset = series.dataset
     delay = None
-    vintage_timezone = releases.timezone
+    fields_map = series.fields
+    worldbank = series.source == "worldbank"
     if series.source == "coinmetrics":
         if releases.coinmetrics_delay_hours is None:
             raise ValueError("Coin Metrics release delay is not configured")
         delay = timedelta(hours=releases.coinmetrics_delay_hours)
-        vintage_timezone = UTC
+    elif worldbank:
+        fields_map = {"value": series.symbol}
     elif dataset is None:
         raise ValueError("CFTC series requires a dataset")
 
     histories: dict[tuple[str, date], list[tuple[datetime, float]]] = {}
-    release_times: dict[date, tuple[datetime, bool]] = {}
+    release_times: dict[date, tuple[date, datetime, bool]] = {}
+    worldbank_payloads: list[tuple[datetime, set[date]]] = []
     for payload in raw:
         fetched_at = payload.fetched_at.astimezone(UTC)
+        observations = payload.bars
+        periods: set[date] = set()
+        local_fetch_date = None
+        if worldbank:
+            observations = observations.filter(pl.col("field") == series.symbol)
+            local_fetch_date = fetched_at.astimezone(releases.timezone).date()
+            worldbank_payloads.append((fetched_at, periods))
         # Parsers order rows by period and can include numeric fields outside the configured map.
-        for period, report in groupby(payload.bars.iter_rows(), key=itemgetter(0)):
+        for period, report in groupby(observations.iter_rows(), key=itemgetter(0)):
+            end = _period_end(period, series.frequency)
+            if local_fetch_date is not None:
+                if end >= local_fetch_date:
+                    continue
+                periods.add(period)
             if delay is not None:
-                end = _period_end(period, series.frequency)
                 period_over = datetime.combine(end + ONE_DAY, time.min, UTC)
                 if period_over > fetched_at:
                     continue
-                release_times[period] = period_over + delay, True
+                available_at = period_over + delay
+                release_times[period] = available_at.date(), available_at, True
             elif period not in release_times:
-                assert dataset is not None
-                release_times[period] = cftc_available_at(period, dataset, config)
+                if worldbank:
+                    vintage, available_at = worldbank_release(end, config)
+                    release_times[period] = vintage, available_at, True
+                else:
+                    assert dataset is not None
+                    available_at, estimated = cftc_available_at(period, dataset, config)
+                    vintage = available_at.astimezone(releases.timezone).date()
+                    release_times[period] = vintage, available_at, estimated
             fields = {field: value for _, field, value, _ in report}
-            for field, column in series.fields.items():
+            for field, column in fields_map.items():
                 if column in fields:
                     histories.setdefault((field, period), []).append((fetched_at, fields[column]))
 
     rows: list[_Observation] = []
     for (field, period), history in histories.items():
         end = _period_end(period, series.frequency)
-        release_at, release_estimated = release_times[period]
-        release_vintage = release_at.astimezone(vintage_timezone).date()
-        _, first_value = history[0]
+        release_vintage, release_at, release_estimated = release_times[period]
+        first_fetch, first_value = history[0]
+        if worldbank and any(
+            release_at <= fetched_at < first_fetch and period not in periods
+            for fetched_at, periods in worldbank_payloads
+        ):
+            release_vintage, release_at, release_estimated = first_fetch.date(), first_fetch, False
         vintages = {release_vintage: (first_value, release_at, release_estimated)}
         corrections = {
             max(fetched_at.date(), release_vintage + timedelta(days=1)): (fetched_at, value)
@@ -345,7 +371,7 @@ def _release_observations(
     missing = [
         (period, field)
         for period in release_times
-        for field in series.fields
+        for field in fields_map
         if (field, period) not in histories
     ]
     if missing:
@@ -357,7 +383,7 @@ def curate_observations(
     series: ObservationSeries, config: Config, raw: Sequence[ParsedRaw]
 ) -> CuratedObservations:
     """Build the point-in-time vintages for one observation series."""
-    if series.source not in ("fred", "cftc", "coinmetrics"):
+    if series.source not in ("fred", "cftc", "coinmetrics", "worldbank"):
         raise ValueError(f"Unsupported observation source: {series.source!r}")
     if not raw:
         return CuratedObservations(pl.DataFrame(schema=OBSERVATIONS_SCHEMA), {})

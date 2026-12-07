@@ -53,6 +53,10 @@ def redact_error(error: str) -> str:
 class FetchError(RuntimeError):
     """A download failed."""
 
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
 
 @dataclass(frozen=True)
 class FetchResult:
@@ -117,7 +121,7 @@ class HttpClient:
         self,
         url: str,
         params: _Params | None = None,
-        expect: Literal["json", "csv", "binary", "xlsx"] = "binary",
+        expect: Literal["json", "csv", "binary", "xlsx", "html"] = "binary",
         *,
         headers: Mapping[str, str] | None = None,
     ) -> FetchResult:
@@ -156,14 +160,16 @@ class HttpClient:
                     content_type = response.headers.get("content-type", "")
                     media_type = content_type.partition(";")[0].strip().lower()
                     prefix = response.content.lstrip()[:9].lower()
-                    if media_type == "text/html" or prefix.startswith((b"<!doctype", b"<html")):
+                    if expect != "html" and (
+                        media_type == "text/html" or prefix.startswith((b"<!doctype", b"<html"))
+                    ):
                         failure = f"Received HTML while expecting {expect}"
                         break
                     return FetchResult(status, response.content, content_type, url_redacted)
 
                 failure = f"HTTP {status}"
                 if attempt == self._max_retries or not (status == 429 or 500 <= status < 600):
-                    break
+                    raise FetchError(f"{failure} for {url_redacted}", status_code=status)
                 self._sleep(_retry_delay(response, attempt))
         except (httpx.InvalidURL, httpx.RequestError):
             # HTTPX exceptions may carry the original request and its credentials.

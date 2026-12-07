@@ -2,7 +2,7 @@
 
 import json
 import math
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Protocol
@@ -51,9 +51,9 @@ class SourceAdapter(Protocol):
 
     def fetch(
         self, series: Series | ObservationSeries, start: date | None, end: date
-    ) -> list[RawPayload]: ...
+    ) -> Iterable[RawPayload]: ...
 
-    def parse(self, content: bytes) -> pl.DataFrame: ...
+    def parse(self, content: bytes, name: str = "") -> pl.DataFrame: ...
 
 
 def daily_pages(start: date, end: date, page_size: int) -> Iterator[tuple[date, int]]:

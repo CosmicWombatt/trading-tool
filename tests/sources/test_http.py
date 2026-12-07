@@ -1,5 +1,6 @@
 import logging
 from collections.abc import Callable, Iterator
+from typing import Literal
 
 import httpx
 import pytest
@@ -79,6 +80,15 @@ def test_fetch_json_bytes(mock_client: Callable[..., HttpClient]) -> None:
     assert result.url_redacted == f"{URL}?api_key=***"
 
 
+def test_fetch_html_bytes(mock_client: Callable[..., HttpClient]) -> None:
+    content = b"<!DOCTYPE html><html></html>"
+    client = mock_client(
+        lambda _: httpx.Response(200, headers={"content-type": "text/html"}, content=content)
+    )
+    assert client.get(URL, expect="html").content == content
+
+
+@pytest.mark.parametrize("expect", ["json", "csv", "binary", "xlsx"])
 @pytest.mark.parametrize(
     ("content_type", "content"),
     [
@@ -87,13 +97,16 @@ def test_fetch_json_bytes(mock_client: Callable[..., HttpClient]) -> None:
     ],
 )
 def test_html_is_fetch_error(
-    mock_client: Callable[..., HttpClient], content_type: str, content: bytes
+    mock_client: Callable[..., HttpClient],
+    content_type: str,
+    content: bytes,
+    expect: Literal["json", "csv", "binary", "xlsx"],
 ) -> None:
     client = mock_client(
         lambda _: httpx.Response(200, headers={"content-type": content_type}, content=content)
     )
     with pytest.raises(FetchError, match="HTML"):
-        client.get(URL, expect="json")
+        client.get(URL, expect=expect)
 
 
 @pytest.mark.parametrize(

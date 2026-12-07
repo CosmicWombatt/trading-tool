@@ -39,6 +39,8 @@ observations:
   SPX.spot.fred:             { source: fred, symbol: SP500,     frequency: daily,   units: index, alfred: false }
   NDX.spot.fred:             { source: fred, symbol: NASDAQ100, frequency: daily,   units: index }
   COPPER.monthly_context.fred: { source: fred, symbol: PCOPPUSDM, frequency: monthly, units: USD per metric ton }
+  XAU.monthly_context.worldbank: { source: worldbank, symbol: Gold, frequency: monthly, units: USD per troy oz }
+  XAG.monthly_context.worldbank: { source: worldbank, symbol: Silver, frequency: monthly, units: USD per troy oz }
   US.macro.DGS10:            { source: fred, symbol: DGS10,     frequency: daily,   units: percent }
   US.macro.DFII10:           { source: fred, symbol: DFII10,    frequency: daily,   units: percent }
   US.macro.DGS2:             { source: fred, symbol: DGS2,      frequency: daily,   units: percent }

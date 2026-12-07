@@ -201,7 +201,8 @@ def _build_snapshot(repo_root: Path, data_root: Path) -> BuildResult:
         parse = get_parser(source)
         parsed = []
         for file in files:
-            parsed.append(ParsedRaw(file.fetched_at, file.path.name, parse(file.path.read_bytes())))
+            frame = parse(file.path.read_bytes(), file.path.name)
+            parsed.append(ParsedRaw(file.fetched_at, file.path.name, frame))
             fetch_times.append(file.fetched_at)
             raw_inputs.append(
                 {

@@ -81,6 +81,8 @@ def cftc_available_at(position: date, dataset: str, config: Config) -> tuple[dat
     cftc = releases.cftc
     holidays = config.calendars[cftc.calendar]
     calendar_from = config.calendar_from[cftc.calendar]
+    if cftc.calendar_from is not None:
+        calendar_from = max(cftc.calendar_from, calendar_from or date.min)
     through = config.calendar_through[cftc.calendar]
     check_coverage(position, calendar_from, through)
     override = next((rule for rule in cftc.overrides if rule.first <= position <= rule.last), None)
@@ -112,3 +114,20 @@ def fred_available_at(series_id: str, vintage: date, releases: Releases) -> date
         vintage += ONE_DAY
         release_time = time.min
     return datetime.combine(vintage, release_time, releases.timezone).astimezone(UTC)
+
+
+def worldbank_release(period_end: date, config: Config) -> tuple[date, datetime]:
+    """Return the Pink Sheet release day and next-day midnight in UTC."""
+    releases = config.curation.releases
+    if releases is None or releases.worldbank is None:
+        raise ValueError("World Bank releases are not configured")
+    rule = releases.worldbank
+    day = nth_business_day_after(
+        period_end,
+        rule.business_days_after,
+        config.calendars[rule.calendar],
+        config.calendar_through[rule.calendar],
+        calendar_from=config.calendar_from[rule.calendar],
+    )
+    available_at = datetime.combine(day + ONE_DAY, time.min, releases.timezone).astimezone(UTC)
+    return day, available_at

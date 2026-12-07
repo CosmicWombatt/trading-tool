@@ -149,7 +149,7 @@ class FredAdapter:
         return payloads
 
     @staticmethod
-    def parse(content: bytes) -> pl.DataFrame:
+    def parse(content: bytes, name: str = "") -> pl.DataFrame:
         observations = _rows(_body(content), "observations")
         rows: list[tuple[date, str, float | None, date]] = []
         for observation in observations:

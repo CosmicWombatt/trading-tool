@@ -6,6 +6,7 @@ from shutil import copytree
 import httpx
 import pytest
 from typer.testing import CliRunner, Result
+from worldbank_fixture import HOSTS, PAGE, WORKBOOK, pink_sheet, worldbank_response
 
 from tt import cli
 from tt.config import load_config
@@ -37,6 +38,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def recorded_response(request: httpx.Request) -> httpx.Response:
     params = request.url.params
+    if request.url.host in HOSTS:
+        return worldbank_response(request)
     if request.url.host == FRED_HOST:
         if request.url.path.endswith("/vintagedates"):
             return httpx.Response(200, json={"count": 1, "vintage_dates": ["1972-07-21"]})
@@ -99,7 +102,10 @@ def test_update(repo: Path, mock_http: list[httpx.Request]) -> None:
     assert "api_key" not in result.output
     assert "insufficient_overlap, 14 aligned closes" in result.stdout
     rows = Manifest(data_root / "tt.duckdb").rows()
-    assert len(rows) == sum(not request.url.path.endswith("/vintagedates") for request in mock_http)
+    assert len(rows) == sum(
+        str(request.url) != PAGE and not request.url.path.endswith("/vintagedates")
+        for request in mock_http
+    )
     observations = load_config(repo).observations
     assert {(row.series_id, row.status) for row in rows} == {
         (BITSTAMP, "ok"),
@@ -116,6 +122,15 @@ def test_update(repo: Path, mock_http: list[httpx.Request]) -> None:
     onchain = access.observations(series_id="BTC.onchain.coinmetrics")
     assert onchain.height == 49
     assert onchain["estimated"].all()
+    for instrument, values in (("XAU", [2034.48, 2023.27, 2158.37]), ("XAG", [23.08, 24.64])):
+        series_id = f"{instrument}.monthly_context.worldbank"
+        monthly = access.observations(series_id=series_id, field="value")
+        assert monthly["value"].to_list() == values
+        (raw,) = RawStore(data_root).list_files("worldbank", series_id)
+        assert raw.path.suffix == ".xlsx"
+        assert raw.path.read_bytes() == pink_sheet()
+        (row,) = Manifest(data_root / "tt.duckdb").rows(series_id=series_id)
+        assert row.request_url_redacted == WORKBOOK
 
 
 def test_update_with_one_source_failing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

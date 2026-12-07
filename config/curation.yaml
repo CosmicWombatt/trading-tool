@@ -10,7 +10,7 @@ cross_check:
 quality:
   jump_pct:
     BTC: 0.25             # daily close-to-close move above this is a warning
-# When observations become knowable (ARCHITECTURE.md §4.5). FRED and CFTC use `timezone`.
+# When observations become knowable (ARCHITECTURE.md §4.5). Coin Metrics uses UTC.
 releases:
   timezone: America/New_York
   fred:
@@ -24,6 +24,7 @@ releases:
     early_window_days: 365
   cftc:
     calendar: us_federal
+    calendar_from: 2000-01-01  # CFTC release calendar coverage begins here.
     time: "15:30"
     # Third federal business day after the position date. Matches every documented holiday
     # shift (2026 schedule; special announcements 2008-2025) and is never earlier than the
@@ -63,3 +64,4 @@ releases:
       gpe5-46if: { positions_before: 2010-12-01, not_before: 2010-12-03 }
   # Hours after midnight UTC at the end of the observation's day.
   coinmetrics: { delay_hours: 24 }
+  worldbank: { calendar: us_federal, business_days_after: 3 }

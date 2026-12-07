@@ -81,7 +81,7 @@ class CoinMetricsAdapter:
         return payloads
 
     @staticmethod
-    def parse(content: bytes) -> pl.DataFrame:
+    def parse(content: bytes, name: str = "") -> pl.DataFrame:
         data, _ = _page(content)
         rows: list[tuple[date, str, float, None]] = []
         for observation in data:

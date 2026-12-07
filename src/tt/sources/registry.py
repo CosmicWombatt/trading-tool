@@ -18,7 +18,7 @@ class _AdapterClass(Protocol):
     ) -> SourceAdapter: ...
 
     @staticmethod
-    def parse(content: bytes) -> pl.DataFrame: ...
+    def parse(content: bytes, name: str = "") -> pl.DataFrame: ...
 
 
 class _AdapterModule(Protocol):
@@ -49,7 +49,11 @@ def get_adapter(
     return _load_adapter_module(source).ADAPTER(client, now, secrets=secrets)
 
 
-def get_parser(source: str) -> Callable[[bytes], pl.DataFrame]:
+class _Parser(Protocol):
+    def __call__(self, content: bytes, name: str = "") -> pl.DataFrame: ...
+
+
+def get_parser(source: str) -> _Parser:
     return _load_adapter_module(source).ADAPTER.parse
 
 

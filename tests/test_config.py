@@ -236,7 +236,7 @@ def test_secret_can_be_unset(
 
 def test_load_real_observations_and_releases() -> None:
     config = load_config(REPO_ROOT)
-    assert len(config.observations) == 20
+    assert len(config.observations) == 22
     gold = config.observations["XAU.positioning.cftc"]
     silver = config.observations["XAG.positioning.cftc"]
     assert gold.fields == silver.fields
@@ -257,7 +257,7 @@ def test_load_real_observations_and_releases() -> None:
     assert cpi.symbol == "CPIAUCSL"
     assert cpi.fields == {}
     assert cpi.dataset is None
-    assert config.calendar_from["us_federal"] == date(2000, 1, 1)
+    assert config.calendar_from["us_federal"] == date(1960, 1, 1)
     assert config.calendar_from["24x7"] is None
     assert config.calendar_through["us_federal"] == date(2031, 12, 31)
     assert config.calendar_through["24x7"] is None
@@ -439,7 +439,7 @@ def test_cftc_calendar_requires_both_bounds(config_root: Path, bound: str) -> No
 
 
 def test_calendar_coverage_cannot_be_reversed(config_root: Path) -> None:
-    replace_config(config_root, "calendars/us_federal.yaml", "from: 2000-01-01", "from: 2032-01-01")
+    replace_config(config_root, "calendars/us_federal.yaml", "from: 1960-01-01", "from: 2032-01-01")
     with pytest.raises(ConfigError, match=r"us_federal\.yaml.*from.*through"):
         load_config(config_root)
 

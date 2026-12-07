@@ -136,7 +136,7 @@ class YahooAdapter:
         return payload, has_splits
 
     @staticmethod
-    def parse(content: bytes) -> pl.DataFrame:
+    def parse(content: bytes, name: str = "") -> pl.DataFrame:
         return _parse_bars(_chart_result(parse_json(content)))
 
 
