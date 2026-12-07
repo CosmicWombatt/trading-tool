@@ -118,6 +118,8 @@ class HttpClient:
         url: str,
         params: _Params | None = None,
         expect: Literal["json", "csv", "binary", "xlsx"] = "binary",
+        *,
+        headers: Mapping[str, str] | None = None,
     ) -> FetchResult:
         names = set(_CREDENTIAL_NAMES)
         url_redacted = redact_url(url)
@@ -137,7 +139,7 @@ class HttpClient:
             elif params:
                 request_url = request_url.copy_merge_params(params)
             url_redacted = _redact_url(str(request_url), names)
-            request = self._client.build_request("GET", request_url)
+            request = self._client.build_request("GET", request_url, headers=headers)
 
             for attempt in range(self._max_retries + 1):
                 try:
