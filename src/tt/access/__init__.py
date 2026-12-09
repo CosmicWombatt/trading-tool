@@ -48,6 +48,10 @@ class DataAccess:
         self._path = path
 
     @property
+    def mode(self) -> str:
+        return self._mode
+
+    @property
     def snapshot_id(self) -> str:
         return self._snapshot_id
 

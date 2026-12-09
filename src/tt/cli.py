@@ -19,6 +19,7 @@ from tt.data_update import fetch_all
 from tt.paths import find_repo_root
 from tt.registry import Registry
 from tt.registry.families import FamilyError, lock_family
+from tt.registry.runs import replay
 from tt.sources.http import HttpClient, redact_error
 from tt.store import snapshot
 
@@ -28,6 +29,8 @@ data = typer.Typer(help="Fetch, build, check and inspect curated data.")
 app.add_typer(data, name="data")
 families = typer.Typer(help="Manage hypothesis families.")
 app.add_typer(families, name="families")
+run = typer.Typer(help="Inspect and replay evaluation attempts.")
+app.add_typer(run, name="run")
 
 
 def _show_version(requested: bool) -> None:
@@ -75,6 +78,34 @@ def lock(family_id: str) -> None:
         typer.echo(f"{result.family_id} is already locked (since {result.locked_at.isoformat()})")
     else:
         typer.echo(f"Locked {result.family_id} (sha256 {result.sha256[:12]})")
+
+
+@run.command("replay")
+def replay_run(attempt_id: str) -> None:
+    """Run a recorded dev attempt again and compare its metrics."""
+    root = _repo_root()
+    data_root = root / "data"
+    try:
+        result = replay(
+            Registry(data_root / "tt.duckdb"),
+            root,
+            data_root,
+            attempt_id,
+            initiator="owner",
+            now=now,
+        )
+    except Exception as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
+
+    label = f"Replayed {result.original_id} as {result.attempt.attempt_id}"
+    if result.identical:
+        typer.echo(f"{label}: identical ({len(result.attempt.metrics)} metrics)")
+    else:
+        typer.echo(f"{label}: differs")
+        for difference in result.differences:
+            typer.echo(difference)
+        raise typer.Exit(1)
 
 
 def _print_cross_check(pair: dict, close_pct: float) -> None:
