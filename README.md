@@ -7,7 +7,7 @@ Personal research and monitoring platform for medium-to-long-term decisions in B
 - Accounts and keys: [SETUP.md](SETUP.md)
 - How AI sessions work on it: [CLAUDE.md](CLAUDE.md), [AGENTS.md](AGENTS.md)
 
-Status: Phase 1c built (data for BTC, gold, silver, ASX 200, macro, positioning and on-chain; a first chartbook for drawing and replaying scenarios). Run commands from the repo folder with `uv run` in front, e.g. `uv run tt data update`.
+Status: Phase 2.1 built (data for BTC, gold, silver, ASX 200, macro, positioning and on-chain; a first chartbook for drawing and replaying scenarios; hypothesis families, locks, the run registry and the one-time holdout confirmation). Testing methods end to end needs the engine from milestones 2.2–2.4. Run commands from the repo folder with `uv run` in front, e.g. `uv run tt data update`.
 
 | Command | Does |
 | --- | --- |
@@ -16,6 +16,9 @@ Status: Phase 1c built (data for BTC, gold, silver, ASX 200, macro, positioning 
 | `tt data check` | show the quality and cross-check report and coverage for each observation series |
 | `tt data rebuild` | rebuild the snapshot from downloaded files, without the internet |
 | `tt dashboard` | open the chartbook at http://localhost:8501: draw zones and levels, save scenarios, replay them |
+| `tt families lock F0003` | freeze a hypothesis family (`config/families/F0003-*.yaml`); after this its file must not change, and a change means a new family |
+| `tt confirm F0003` | test a locked family once on the kept-back 2022–2025 data; asks you to type the family id first, and can never be repeated for that family or any family that supersedes it |
+| `tt run replay <attempt id>` | re-run a logged development run and check it gives exactly the same numbers |
 
 The first `tt data update` after installing downloads spot gold and silver history from Dukascopy slowly (one file every 20 seconds), which takes about 40 minutes if Dukascopy does not throttle it. If it stops part-way, run `tt data update` again later; it keeps what it already downloaded and carries on. Dukascopy throttles hard: after a day of heavy downloading it refused every request for more than a day, so leave a gap of a few days before retrying. As of 2026-12-09 the stored Dukascopy history covers gold 2003–2010 and silver 2003–2009 only; GLD, SLV, the COMEX futures and the World Bank monthly prices cover the rest.
 

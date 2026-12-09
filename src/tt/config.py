@@ -144,6 +144,7 @@ class Settings:
     holdout_start: date
     holdout_end: date
     stale_after_hours: int
+    seed: int
 
 
 @dataclass(frozen=True)
@@ -605,7 +606,13 @@ def _load_settings(path: Path) -> Settings:
     if start > end:
         raise file.error("holdout.start", "must be on or before holdout.end")
     stale_after_hours = file.expect(file.data.get("stale_after_hours"), int, "stale_after_hours")
-    return Settings(start, end, stale_after_hours)
+    seed = file.expect(file.data.get("seed"), int, "seed")
+    return Settings(start, end, stale_after_hours, seed)
+
+
+def load_settings(root: Path) -> Settings:
+    """Load settings under the given repository root."""
+    return _load_settings(root / "config/settings.yaml")
 
 
 def load_config(root: Path) -> Config:

@@ -1,0 +1,301 @@
+"""Validate hypothesis family files and enforce their registry locks."""
+
+import hashlib
+import json
+import math
+import re
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+
+import duckdb
+import yaml
+from yaml.constructor import ConstructorError
+from yaml.nodes import MappingNode
+
+from tt.config import ConfigError, _ConfigFile, _ConfigLoader
+from tt.registry import Registry
+
+_FAMILY_ID = re.compile(r"F[0-9]{4}")
+_SIGNAL = re.compile(r"[a-z0-9_.]+@[0-9]+")
+_CLAIM_TYPES = {"event", "timing_window", "state_filter", "strategy", "scenario_record"}
+_TIMEFRAMES = {"1d", "1w", "1M"}
+_REQUIRED_FIELDS = {
+    "id",
+    "question",
+    "claim_type",
+    "instrument",
+    "timeframe",
+    "signal",
+    "variants",
+    "outcome",
+    "comparator",
+    "minimum_worthwhile_effect",
+    "evidence_required",
+    "registered_at",
+}
+_OPTIONAL_FIELDS = frozenset({"inspiration", "supersedes"})
+
+
+@dataclass(frozen=True)
+class Variant:
+    id: str
+    params: dict[object, object]
+
+
+def params_sha256(variant: Variant) -> str:
+    encoded = json.dumps(variant.params, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class Family:
+    id: str
+    question: str
+    claim_type: str
+    instrument: str
+    timeframe: str
+    signal: str
+    variants: tuple[Variant, ...]
+    outcome: dict[object, object]
+    comparator: dict[object, object]
+    minimum_worthwhile_effect: float
+    evidence_required: dict[str, float | int]
+    registered_at: date
+    inspiration: str | None = None
+    supersedes: str | None = None
+
+
+@dataclass(frozen=True)
+class LockResult:
+    family_id: str
+    sha256: str
+    locked_at: datetime
+    already_locked: bool
+
+
+class FamilyError(ValueError):
+    """A hypothesis family file could not be found or validated."""
+
+
+class FamilyLockError(FamilyError):
+    """A locked family no longer matches its registered file."""
+
+
+class _FamilyLoader(_ConfigLoader):
+    def construct_mapping(self, node: MappingNode, deep: bool = False) -> dict:
+        mapping = super().construct_mapping(node, deep=deep)
+        if len(mapping) != len(node.value):
+            seen = set()
+            for key_node, _ in node.value:
+                key = self.construct_object(key_node)
+                if key in seen:
+                    raise ConstructorError(
+                        problem=f"duplicate key {key!r}", problem_mark=key_node.start_mark
+                    )
+                seen.add(key)
+        return mapping
+
+
+class _FamilyFile(_ConfigFile):
+    def __init__(self, path: Path, text: str) -> None:
+        # Parse the same text the lock stores.
+        self.path = path
+        try:
+            data = yaml.load(text, Loader=_FamilyLoader)
+        except (ValueError, yaml.YAMLError) as error:
+            raise self.error("root", str(error)) from error
+        self.data = self.mapping(data, "root")
+
+
+def family_path(repo_root: Path, family_id: str) -> Path:
+    directory = repo_root / "config/families"
+    if not _FAMILY_ID.fullmatch(family_id):
+        raise FamilyError(f"{directory}: id: {family_id!r} must be F followed by four digits")
+    matches = [path for path in directory.glob(f"{family_id}-*.yaml") if path.is_file()]
+    if len(matches) != 1:
+        raise FamilyError(
+            f"{directory}: {family_id}: expected one family YAML, found {len(matches)}"
+        )
+    return matches[0]
+
+
+def _check_keys(
+    file: _ConfigFile,
+    data: dict[str, object],
+    prefix: str,
+    required: set[str],
+    optional: frozenset[str] = frozenset(),
+) -> None:
+    missing = required - data.keys()
+    if missing:
+        raise file.error(f"{prefix}{min(missing)}", "required key is missing")
+    unknown = data.keys() - required - optional
+    if unknown:
+        raise file.error(f"{prefix}{min(unknown)}", "unknown key")
+
+
+def _variants(file: _ConfigFile) -> tuple[Variant, ...]:
+    items = file.expect(file.data.get("variants"), list, "variants")
+    if not items:
+        raise file.error("variants", "expected at least one variant")
+    variants = []
+    ids = set()
+    for index, item in enumerate(items):
+        key = f"variants[{index}]"
+        data = file.mapping(item, key)
+        _check_keys(file, data, f"{key}.", {"id", "params"})
+        variant_id = file.string(data["id"], f"{key}.id")
+        if variant_id in ids:
+            raise file.error(f"{key}.id", f"duplicate variant id {variant_id!r}")
+        ids.add(variant_id)
+        variants.append(Variant(variant_id, file.expect(data["params"], dict, f"{key}.params")))
+    return tuple(variants)
+
+
+def _finite(file: _ConfigFile, value: object, key: str) -> float:
+    number = file.number(value, key)
+    if not math.isfinite(number):
+        raise file.error(key, "expected a finite number")
+    return number
+
+
+def _mapping_with_kind(file: _ConfigFile, key: str) -> dict[object, object]:
+    data = file.expect(file.data.get(key), dict, key)
+    file.string(data.get("kind"), f"{key}.kind")
+    return data
+
+
+def _evidence_required(file: _ConfigFile) -> dict[str, float | int]:
+    key = "evidence_required"
+    data = file.mapping(file.data.get(key), key)
+    required = {"q_value_max", "effect_ci_excludes", "min_independent_events"}
+    _check_keys(file, data, f"{key}.", required)
+    q_value_max = _finite(file, data["q_value_max"], f"{key}.q_value_max")
+    if not 0 < q_value_max <= 1:
+        raise file.error(f"{key}.q_value_max", "must be in (0, 1]")
+    effect_ci_excludes = _finite(file, data["effect_ci_excludes"], f"{key}.effect_ci_excludes")
+    min_events = file.positive_int(data["min_independent_events"], f"{key}.min_independent_events")
+    return {
+        "q_value_max": q_value_max,
+        "effect_ci_excludes": effect_ci_excludes,
+        "min_independent_events": min_events,
+    }
+
+
+def _validate_family(file: _ConfigFile) -> Family:
+    data = file.data
+    _check_keys(file, data, "", _REQUIRED_FIELDS, _OPTIONAL_FIELDS)
+    family_id = file.string(data["id"], "id")
+    if not _FAMILY_ID.fullmatch(family_id) or not file.path.name.startswith(f"{family_id}-"):
+        raise file.error("id", "expected F followed by four digits, matching the file name prefix")
+    claim_type = file.string(data["claim_type"], "claim_type")
+    if claim_type not in _CLAIM_TYPES:
+        raise file.error("claim_type", f"unknown claim type {claim_type!r}")
+    timeframe = file.string(data["timeframe"], "timeframe")
+    if timeframe not in _TIMEFRAMES:
+        raise file.error("timeframe", "expected 1d, 1w or 1M")
+    signal = file.string(data["signal"], "signal")
+    if not _SIGNAL.fullmatch(signal):
+        raise file.error("signal", "expected a lowercase signal name followed by @ and a version")
+    minimum_effect = _finite(file, data["minimum_worthwhile_effect"], "minimum_worthwhile_effect")
+    if not minimum_effect > 0:
+        raise file.error("minimum_worthwhile_effect", "must be positive")
+    supersedes = None
+    if "supersedes" in data:
+        supersedes = file.string(data["supersedes"], "supersedes")
+        if not _FAMILY_ID.fullmatch(supersedes) or supersedes == family_id:
+            raise file.error("supersedes", "expected a different family id (F and four digits)")
+    inspiration = file.string(data["inspiration"], "inspiration") if "inspiration" in data else None
+    return Family(
+        id=family_id,
+        question=file.string(data["question"], "question"),
+        claim_type=claim_type,
+        instrument=file.string(data["instrument"], "instrument"),
+        timeframe=timeframe,
+        signal=signal,
+        variants=_variants(file),
+        outcome=_mapping_with_kind(file, "outcome"),
+        comparator=_mapping_with_kind(file, "comparator"),
+        minimum_worthwhile_effect=minimum_effect,
+        evidence_required=_evidence_required(file),
+        registered_at=file.date(data["registered_at"], "registered_at"),
+        inspiration=inspiration,
+        supersedes=supersedes,
+    )
+
+
+def _read_bytes(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except OSError as error:
+        raise FamilyError(f"{path}: {error}") from error
+
+
+def _decode(path: Path, contents: bytes) -> str:
+    try:
+        return contents.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise FamilyError(f"{path}: {error}") from error
+
+
+def _parse_family(path: Path, text: str) -> Family:
+    try:
+        return _validate_family(_FamilyFile(path, text))
+    except ConfigError as error:
+        raise FamilyError(str(error)) from error
+
+
+def load_family(path: Path) -> Family:
+    return _parse_family(path, _decode(path, _read_bytes(path)))
+
+
+def family_sha256(path: Path) -> str:
+    return hashlib.sha256(_read_bytes(path)).hexdigest()
+
+
+def _read_hashed_family(repo_root: Path, family_id: str) -> tuple[Path, bytes, str]:
+    path = family_path(repo_root, family_id)
+    contents = _read_bytes(path)
+    return path, contents, hashlib.sha256(contents).hexdigest()
+
+
+def _check_lock(
+    connection: duckdb.DuckDBPyConnection, path: Path, family_id: str, sha256: str
+) -> datetime | None:
+    row = connection.execute(
+        "SELECT sha256, locked_at FROM families WHERE family_id = ?", [family_id]
+    ).fetchone()
+    if row is None:
+        return None
+    locked_sha256, locked_at = row
+    if sha256 != locked_sha256:
+        raise FamilyLockError(f"{path}: {family_id} locked file changed. A change is a new family.")
+    return locked_at
+
+
+def lock_family(registry: Registry, repo_root: Path, family_id: str, now: datetime) -> LockResult:
+    path, contents, sha256 = _read_hashed_family(repo_root, family_id)
+    with registry._connection() as connection:
+        locked_at = _check_lock(connection, path, family_id, sha256)
+        text = _decode(path, contents)
+        family = _parse_family(path, text)
+        if locked_at is not None:
+            return LockResult(family_id, sha256, locked_at, already_locked=True)
+        (locked_at,) = connection.execute(
+            """
+            INSERT INTO families (family_id, yaml, sha256, locked_at, supersedes)
+            VALUES (?, ?, ?, ?, ?) RETURNING locked_at
+            """,
+            [family_id, text, sha256, now, family.supersedes],
+        ).fetchall()[0]
+        return LockResult(family_id, sha256, locked_at, already_locked=False)
+
+
+def check_family(
+    registry: Registry, repo_root: Path, family_id: str
+) -> tuple[Family, str, datetime | None]:
+    path, contents, sha256 = _read_hashed_family(repo_root, family_id)
+    with registry._connection() as connection:
+        locked_at = _check_lock(connection, path, family_id, sha256)
+    return _parse_family(path, _decode(path, contents)), sha256, locked_at

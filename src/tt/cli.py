@@ -13,10 +13,14 @@ from typing import Annotated
 import duckdb
 import typer
 
-from tt.access import DataAccess
+from tt.access import DataAccess, load_holdout_settings
 from tt.config import load_config
 from tt.data_update import fetch_all
 from tt.paths import find_repo_root
+from tt.registry import Registry
+from tt.registry import confirm as confirmation
+from tt.registry.families import FamilyError, lock_family
+from tt.registry.runs import replay
 from tt.sources.http import HttpClient, redact_error
 from tt.store import snapshot
 
@@ -24,6 +28,10 @@ from tt.store import snapshot
 app = typer.Typer(pretty_exceptions_show_locals=False)
 data = typer.Typer(help="Fetch, build, check and inspect curated data.")
 app.add_typer(data, name="data")
+families = typer.Typer(help="Manage hypothesis families.")
+app.add_typer(families, name="families")
+run = typer.Typer(help="Inspect and replay evaluation attempts.")
+app.add_typer(run, name="run")
 
 
 def _show_version(requested: bool) -> None:
@@ -55,6 +63,119 @@ def _repo_root() -> Path:
     except FileNotFoundError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error
+
+
+@families.command()
+def lock(family_id: str) -> None:
+    """Lock a hypothesis family to the exact contents of its YAML file."""
+    root = _repo_root()
+    try:
+        result = lock_family(Registry(root / "data/tt.duckdb"), root, family_id, now())
+    except FamilyError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
+
+    if result.already_locked:
+        typer.echo(f"{result.family_id} is already locked (since {result.locked_at.isoformat()})")
+    else:
+        typer.echo(f"Locked {result.family_id} (sha256 {result.sha256[:12]})")
+
+
+@app.command("confirm")
+def confirm_family(family_id: str) -> None:
+    """Run a locked family once on the holdout or finalize an interrupted confirmation."""
+    root = _repo_root()
+    data_root = root / "data"
+    registry = Registry(data_root / "tt.duckdb")
+    family = None
+    try:
+        pending = confirmation.confirmation_pending(registry, family_id)
+        if not pending:
+            family = confirmation.preflight(registry, root, family_id)
+    except confirmation.ConfirmError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
+
+    if family is None:
+        typer.echo(f"Finish the interrupted confirmation for {family_id}?")
+    else:
+        holdout = load_holdout_settings()
+        typer.echo(family.question)
+        typer.echo("Variants: " + ", ".join(variant.id for variant in family.variants))
+        typer.echo(
+            f"This uses the holdout ({holdout.holdout_start} to {holdout.holdout_end}) "
+            "for this family once. It cannot be undone."
+        )
+
+    try:
+        typed = typer.prompt(f"Type {family_id} to confirm", default="", show_default=False)
+    except typer.Abort:
+        typed = ""
+    if typed != family_id:
+        typer.echo("Not confirmed.")
+        raise typer.Exit(1)
+
+    try:
+        result = confirmation.confirm(registry, root, data_root, family_id, typed, now=now)
+    except BaseException as error:
+        recovery = confirmation.recovery_message(family_id)
+        if recovery in getattr(error, "__notes__", ()):
+            pending = True
+        else:
+            try:
+                pending = confirmation.confirmation_pending(registry, family_id)
+            except Exception:
+                # Preserve the original failure if the registry is still unavailable.
+                pass
+        if pending:
+            typer.echo(recovery, err=True)
+        if not isinstance(error, Exception):
+            raise
+        typer.echo(redact_error(str(error)), err=True)
+        raise typer.Exit(1) from error
+
+    for attempt in result.attempts:
+        typer.echo(f"{attempt.variant_id} {attempt.status}")
+        if attempt.error is not None:
+            typer.echo(f"  {redact_error(attempt.error)}")
+        for metric in attempt.metrics:
+            typer.echo(f"  {metric.series} {metric.metric} {metric.value}")
+
+    for variant_id in result.not_run:
+        typer.echo(f"{variant_id} not run (confirmation was interrupted)")
+    incomplete = bool(result.not_run) or any(attempt.status != "ok" for attempt in result.attempts)
+    if result.finished_only or incomplete:
+        typer.echo(f"Confirmation for {family_id} is final.")
+    if incomplete:
+        raise typer.Exit(1)
+
+
+@run.command("replay")
+def replay_run(attempt_id: str) -> None:
+    """Run a recorded dev attempt again and compare its metrics."""
+    root = _repo_root()
+    data_root = root / "data"
+    try:
+        result = replay(
+            Registry(data_root / "tt.duckdb"),
+            root,
+            data_root,
+            attempt_id,
+            initiator="owner",
+            now=now,
+        )
+    except Exception as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
+
+    label = f"Replayed {result.original_id} as {result.attempt.attempt_id}"
+    if result.identical:
+        typer.echo(f"{label}: identical ({len(result.attempt.metrics)} metrics)")
+    else:
+        typer.echo(f"{label}: differs")
+        for difference in result.differences:
+            typer.echo(difference)
+        raise typer.Exit(1)
 
 
 def _print_cross_check(pair: dict, close_pct: float) -> None:
