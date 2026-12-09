@@ -24,7 +24,7 @@ Every read of curated data goes through a data-access object that carries a mode
 | Dataframes | Polars (pandas only where a library needs it) |
 | Storage | Parquet snapshots + DuckDB (`data/tt.duckdb` for registry and scenarios) |
 | Statistics | statsmodels, SciPy, arch |
-| Charts | Plotly; drawing layer decided in Phase 1c (§5.4) |
+| Charts | Plotly; drawing by box selection plus an edit form (§5.4, `docs/decisions/0004`) |
 | Dashboard | Streamlit |
 | Notebooks | marimo |
 | Validation of data frames | pandera |
@@ -234,7 +234,7 @@ Streamlit's Plotly chart returns selection events, not shapes drawn with Plotly'
 2. A minimal Streamlit custom component wrapping Plotly that returns `relayout` shape events.
 3. A custom component wrapping TradingView Lightweight Charts (Apache-2.0) with a simple drawing layer.
 
-The spike's acceptance test is in PRD §7 Phase 1c; the choice is recorded in `docs/decisions/`.
+The spike's acceptance test is in PRD §7 Phase 1c. Phase 1c chose option 1 (`docs/decisions/0004-chartbook-drawing.md`): a box selection plus an edit form becomes a zone or a level; code in `src/tt/chartbook/` (`replay.py`, `scenarios.py`, `chart.py`) and the page in `src/tt/dashboard/`.
 
 ## 6. Signals and playbooks
 
