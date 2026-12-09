@@ -1,11 +1,11 @@
 from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from tt.access import DataAccess, HoldoutError
 from tt.chartbook.replay import replay_window
-from tt.config import ConfigError
 from tt.store import snapshot
 from tt.store.curate import BARS_SCHEMA, OBSERVATIONS_SCHEMA
 
@@ -141,19 +141,37 @@ def test_dev_replay_cannot_step_into_holdout(holdout_data_root: Path) -> None:
     assert hidden == 0
 
 
-def test_dev_requires_settings_at_construction(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError, match=r"settings\.yaml"):
-        DataAccess("dev", tmp_path / "data")
+def test_holdout_ignores_settings_next_to_data_root(holdout_data_root: Path) -> None:
+    settings = holdout_data_root.parent / "config/settings.yaml"
+    settings.write_text("holdout:\n  start: 2030-01-01\n  end: 2030-12-31\nstale_after_hours: 36\n")
+    dev = DataAccess("dev", holdout_data_root)
+    assert dev.holdout == (H0, H1)
+    assert dev.bars(SERIES_ID, "1d")["bar_start"].to_list() == [midnight("2021-12-30")]
+    with pytest.raises(HoldoutError):
+        dev.outcome_bars(
+            SERIES_ID, "1d", after=midnight("2021-12-29"), until=midnight("2022-01-03")
+        )
+    assert DataAccess("live", holdout_data_root).holdout == (H0, H1)
 
 
-def test_live_requires_settings_for_outcomes(holdout_data_root: Path) -> None:
-    (holdout_data_root.parent / "config/settings.yaml").unlink()
+def test_outcome_windows_in_other_time_zones(holdout_data_root: Path) -> None:
+    brisbane = ZoneInfo("Australia/Brisbane")
+    dev = DataAccess("dev", holdout_data_root)
+    after = datetime(2021, 12, 30, 10, tzinfo=brisbane)
+    assert (
+        dev.outcome_bars(SERIES_ID, "1d", after, datetime(2022, 1, 1, 10, tzinfo=brisbane)).height
+        == 1
+    )
+    with pytest.raises(HoldoutError):
+        dev.outcome_bars(SERIES_ID, "1d", after, datetime(2022, 1, 1, 10, 0, 1, tzinfo=brisbane))
     live = DataAccess("live", holdout_data_root)
-    assert live.bars(SERIES_ID, "1d").height == 8
-    assert live.observations("US.macro.TEST").height == 5
-    assert live.quality() == {"issues": [], "cross_checks": []}
-    with pytest.raises(ConfigError, match=r"settings\.yaml"):
-        live.outcome_bars(SERIES_ID, "1d", after=H1, until=midnight("2026-01-03"))
+    until = datetime(2026, 1, 3, 10, tzinfo=brisbane)
+    assert (
+        live.outcome_bars(SERIES_ID, "1d", datetime(2026, 1, 1, 10, tzinfo=brisbane), until).height
+        == 2
+    )
+    with pytest.raises(HoldoutError):
+        live.outcome_bars(SERIES_ID, "1d", datetime(2026, 1, 1, 9, 59, tzinfo=brisbane), until)
 
 
 def test_dev_observations_on_pre_observation_snapshot(holdout_data_root: Path) -> None:

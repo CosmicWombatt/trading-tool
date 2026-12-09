@@ -8,8 +8,12 @@ from pathlib import Path
 import polars as pl
 
 from tt.config import load_settings
+from tt.paths import find_repo_root
 from tt.store.curate import BARS_SCHEMA, OBSERVATIONS_SCHEMA
 from tt.store.snapshot import read_current
+
+# The holdout dates always come from this repository's config, never from a caller's data root.
+_REPO_ROOT = find_repo_root(Path(__file__).parent)
 
 
 class HoldoutError(PermissionError):
@@ -29,8 +33,7 @@ class DataAccess:
             raise ValueError(f"Invalid snapshot id: {snapshot_id!r}")
 
         self._mode = mode
-        self._root = data_root.parent
-        self._settings = load_settings(self._root) if mode == "dev" else None
+        self._settings = load_settings(_REPO_ROOT) if mode == "dev" else None
 
         pinned_id = snapshot_id
         if pinned_id is None:
@@ -51,7 +54,7 @@ class DataAccess:
     @property
     def holdout(self) -> tuple[datetime, datetime]:
         """Return the holdout's inclusive start and exclusive end in UTC."""
-        settings = self._settings or load_settings(self._root)
+        settings = self._settings or load_settings(_REPO_ROOT)
         return (
             datetime.combine(settings.holdout_start, time.min, tzinfo=UTC),
             datetime.combine(settings.holdout_end + timedelta(days=1), time.min, tzinfo=UTC),
@@ -60,7 +63,11 @@ class DataAccess:
     def bars(self, series_id: str | None = None, timeframe: str | None = None) -> pl.DataFrame:
         bars = self._scan_bars(series_id, timeframe)
         if self._mode == "dev":
-            bars = bars.filter(pl.col("available_at") < self.holdout[0])
+            # bar_end is a backstop in case a bar's available_at was set too early.
+            holdout_start = self.holdout[0]
+            bars = bars.filter(
+                (pl.col("available_at") < holdout_start) & (pl.col("bar_end") <= holdout_start)
+            )
         return bars.collect()
 
     def outcome_bars(
