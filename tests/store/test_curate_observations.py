@@ -7,10 +7,12 @@ from random import Random
 import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
+from worldbank_fixture import MONTHS, pink_sheet
 
 from tt.config import Config, load_config
 from tt.sources.cftc import CftcAdapter
 from tt.sources.fred import FredAdapter
+from tt.sources.registry import get_parser
 from tt.store.curate import (
     OBSERVATIONS_SCHEMA,
     CuratedObservations,
@@ -23,6 +25,8 @@ FIXTURES = REPO / "tests/fixtures/handchecked"
 CPI = "US.macro.CPIAUCSL"
 DGS10 = "US.macro.DGS10"
 GOLD = "XAU.positioning.cftc"
+ONCHAIN = "BTC.onchain.coinmetrics"
+PINK_GOLD = "XAU.monthly_context.worldbank"
 SPX = "SPX.spot.fred"
 FETCHED_AT = datetime(2026, 11, 30, 1, tzinfo=UTC)
 REPORT_DATE = "report_date_as_yyyy_mm_dd"
@@ -476,7 +480,185 @@ def test_cftc_release_outside_calendar_coverage(
         curate_observations(config.observations[GOLD], config, [raw])
 
 
-@pytest.mark.parametrize("series_id", [CPI, GOLD])
+@pytest.fixture(scope="module")
+def onchain_raw() -> ParsedRaw:
+    path = REPO / "tests/fixtures/sources/coinmetrics_btc_2024-03-25_7d.json"
+    return ParsedRaw(
+        _utc("2024-04-01", "06:00"), path.name, get_parser("coinmetrics")(path.read_bytes())
+    )
+
+
+def test_coinmetrics_uses_estimated_utc_release(config: Config, onchain_raw: ParsedRaw) -> None:
+    result = curate_observations(config.observations[ONCHAIN], config, [onchain_raw])
+
+    assert result.frame.height == 49
+    assert result.frame["quality"].to_list() == ["ok"] * 49
+    assert result.frame["period_date"].equals(result.frame["period_end"])
+    assert result.notes == {}
+    assert _vintages(_period(result.frame, "2024-03-29", "mvrv")) == [
+        (date(2024, 3, 31), 2.50681430136, _utc("2024-03-31", "00:00"), True)
+    ]
+
+
+def test_coinmetrics_drops_incomplete_utc_day(config: Config, onchain_raw: ParsedRaw) -> None:
+    series = config.observations[ONCHAIN]
+    early = replace(onchain_raw, fetched_at=_utc("2024-03-31", "23:59"))
+    complete = replace(onchain_raw, fetched_at=_utc("2024-04-01", "00:00"))
+
+    incomplete = curate_observations(series, config, [early])
+    assert incomplete.frame.height == 42
+    assert incomplete.frame.filter(pl.col("period_date") == date(2024, 3, 31)).is_empty()
+    assert incomplete.notes == {}
+
+    finished = curate_observations(series, config, [early, complete])
+    assert finished.frame.height == 49
+    assert _vintages(_period(finished.frame, "2024-03-31", "mvrv")) == [
+        (date(2024, 4, 2), 2.54947270434, _utc("2024-04-02", "00:00"), True)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first_fetch", "fetched_at", "vintage", "available_at", "estimated", "height"),
+    [
+        (
+            "2024-04-01T06:00Z",
+            "2024-04-05T10:00Z",
+            date(2024, 4, 5),
+            "2024-04-05T10:00Z",
+            False,
+            50,
+        ),
+        (
+            "2024-03-30T06:00Z",
+            "2024-03-30T12:00Z",
+            date(2024, 4, 1),
+            "2024-03-31T00:00Z",
+            True,
+            36,
+        ),
+    ],
+)
+def test_coinmetrics_only_changed_values_add_vintages(
+    config: Config,
+    onchain_raw: ParsedRaw,
+    first_fetch: str,
+    fetched_at: str,
+    vintage: date,
+    available_at: str,
+    estimated: bool,
+    height: int,
+) -> None:
+    first = replace(onchain_raw, fetched_at=datetime.fromisoformat(first_fetch))
+    rows = get_parser("coinmetrics")(
+        b'{"data":[{"asset":"btc","time":"2024-03-29T00:00:00.000000000Z",'
+        b'"CapMVRVCur":"2.6","AdrActCnt":"847610"}]}'
+    )
+    correction = ParsedRaw(datetime.fromisoformat(fetched_at), "correction.json", rows)
+    result = curate_observations(config.observations[ONCHAIN], config, [correction, first])
+
+    assert result.frame.height == height
+    assert result.notes == {}
+    assert _vintages(_period(result.frame, "2024-03-29", "mvrv")) == [
+        (date(2024, 3, 31), 2.50681430136, _utc("2024-03-31", "00:00"), True),
+        (vintage, 2.6, datetime.fromisoformat(available_at), estimated),
+    ]
+    assert _vintages(_period(result.frame, "2024-03-29", "active_addresses")) == [
+        (date(2024, 3, 31), 847610.0, _utc("2024-03-31", "00:00"), True)
+    ]
+
+
+def test_coinmetrics_notes_missing_fields(config: Config) -> None:
+    rows = get_parser("coinmetrics")(
+        b'{"data":[{"asset":"btc","time":"2024-03-29T00:00:00.000000000Z",'
+        b'"CapMrktCurUSD":"100","CapMVRVCur":"2","PriceUSD":"20","SplyCur":"5"}]}'
+    )
+    raw = ParsedRaw(_utc("2024-04-01", "06:00"), "missing-field.json", rows)
+    result = curate_observations(config.observations[ONCHAIN], config, [raw])
+
+    assert result.frame.height == 6
+    assert result.notes["missing_fields"] == [["2024-03-29", "active_addresses"]]
+
+
+def test_worldbank_first_values_and_correction(config: Config) -> None:
+    parse = get_parser("worldbank")
+    first = ParsedRaw(_utc("2024-04-10", "12:00"), "first.xlsx", parse(pink_sheet()))
+    corrected = parse(pink_sheet((*MONTHS[:2], ("2024M03", "2160.00", "24.64"))))
+    correction = ParsedRaw(_utc("2024-05-03", "15:00"), "correction.xlsx", corrected)
+    repeat = replace(correction, fetched_at=_utc("2024-06-03", "15:00"))
+    result = curate_observations(
+        config.observations[PINK_GOLD], config, [repeat, correction, first]
+    )
+
+    january = _period(result.frame, "2024-01-01")
+    assert _vintages(january) == [
+        (date(2024, 2, 5), 2034.48, _utc("2024-02-06", "05:00"), True),
+    ]
+    march = _period(result.frame, "2024-03-01")
+    assert march["period_end"].to_list() == [date(2024, 3, 31)] * 2
+    assert _vintages(march) == [
+        (date(2024, 4, 3), 2158.37, _utc("2024-04-04", "04:00"), True),
+        (date(2024, 5, 3), 2160.0, _utc("2024-05-03", "15:00"), False),
+    ]
+    assert result.frame.height == 4
+    assert result.frame["field"].to_list() == ["value"] * 4
+
+
+@pytest.mark.parametrize(
+    ("first_fetch", "march_vintage", "march_available", "estimated"),
+    [
+        ("2024-04-05", date(2024, 4, 6), _utc("2024-04-06", "12:00"), False),
+        ("2024-04-03", date(2024, 4, 3), _utc("2024-04-04", "04:00"), True),
+    ],
+    ids=["missing-after-release", "missing-before-release"],
+)
+def test_worldbank_missing_month_and_first_release(
+    config: Config,
+    first_fetch: str,
+    march_vintage: date,
+    march_available: datetime,
+    estimated: bool,
+) -> None:
+    parse = get_parser("worldbank")
+    first = ParsedRaw(_utc(first_fetch, "12:00"), "first.xlsx", parse(pink_sheet(MONTHS[:2])))
+    second = ParsedRaw(_utc("2024-04-06", "12:00"), "second.xlsx", parse(pink_sheet()))
+    result = curate_observations(config.observations[PINK_GOLD], config, [second, first])
+
+    assert _vintages(_period(result.frame, "2024-01-01")) == [
+        (date(2024, 2, 5), 2034.48, _utc("2024-02-06", "05:00"), True),
+    ]
+    assert _vintages(_period(result.frame, "2024-02-01")) == [
+        (date(2024, 3, 5), 2023.27, _utc("2024-03-06", "05:00"), True),
+    ]
+    assert _vintages(_period(result.frame, "2024-03-01")) == [
+        (march_vintage, 2158.37, march_available, estimated),
+    ]
+
+
+@pytest.mark.parametrize("first_fetch", ["2024-03-15T00:00Z", "2024-04-01T03:59Z"])
+def test_worldbank_drops_part_month_prices(config: Config, first_fetch: str) -> None:
+    parse = get_parser("worldbank")
+    first = ParsedRaw(datetime.fromisoformat(first_fetch), "first.xlsx", parse(pink_sheet()))
+    completed = parse(pink_sheet((*MONTHS[:2], ("2024M03", "2160.00", "24.64"))))
+    second = ParsedRaw(_utc("2024-04-10", "12:00"), "second.xlsx", completed)
+    result = curate_observations(config.observations[PINK_GOLD], config, [first, second])
+
+    assert _vintages(_period(result.frame, "2024-03-01")) == [
+        (date(2024, 4, 3), 2160.0, _utc("2024-04-04", "04:00"), True),
+    ]
+
+
+def test_worldbank_historical_federal_holiday(config: Config) -> None:
+    # Labor Day on September 5 delays the third federal business day to September 6.
+    rows = get_parser("worldbank")(pink_sheet([("1960M08", "35.0", None)]))
+    raw = ParsedRaw(_utc("2024-04-10", "12:00"), "first.xlsx", rows)
+    result = curate_observations(config.observations[PINK_GOLD], config, [raw])
+
+    assert _vintages(result.frame) == [
+        (date(1960, 9, 6), 35.0, _utc("1960-09-07", "04:00"), True),
+    ]
+
+
+@pytest.mark.parametrize("series_id", [CPI, GOLD, ONCHAIN, PINK_GOLD])
 def test_empty_observations_keep_schema(config: Config, series_id: str) -> None:
     result = curate_observations(config.observations[series_id], config, [])
 
@@ -527,4 +709,30 @@ def test_fred_value_is_never_available_before_its_period_ends(config: Config) ->
     result = curate_observations(config.observations["US.macro.UNRATE"], config, [monthly])
     assert _vintages(_period(result.frame, "1961-08-01")) == [
         (date(1961, 8, 29), 6.9, _utc("1961-09-01", "04:00"), True),
+    ]
+
+
+def test_worldbank_later_absence_does_not_move_first_value(config: Config) -> None:
+    # A month that a later file no longer shows says nothing about when it was published.
+    parse = get_parser("worldbank")
+    early = ParsedRaw(_utc("2024-04-02", "15:00"), "early.xlsx", parse(pink_sheet()))
+    later = ParsedRaw(_utc("2024-05-10", "12:00"), "later.xlsx", parse(pink_sheet(MONTHS[:2])))
+    result = curate_observations(config.observations[PINK_GOLD], config, [early, later])
+
+    assert _vintages(_period(result.frame, "2024-03-01")) == [
+        (date(2024, 4, 3), 2158.37, _utc("2024-04-04", "04:00"), True),
+    ]
+
+
+def test_worldbank_later_withdrawn_value_keeps_release_time(config: Config) -> None:
+    parse = get_parser("worldbank")
+    first = ParsedRaw(_utc("2024-04-10", "12:00"), "first.xlsx", parse(pink_sheet()))
+    withdrawn = parse(pink_sheet((("2024M01", "2034.48", "…"), *MONTHS[1:])))
+    later = ParsedRaw(_utc("2024-09-10", "12:00"), "later.xlsx", withdrawn)
+    result = curate_observations(
+        config.observations["XAG.monthly_context.worldbank"], config, [first, later]
+    )
+
+    assert _vintages(_period(result.frame, "2024-01-01")) == [
+        (date(2024, 2, 5), 23.08, _utc("2024-02-06", "05:00"), True),
     ]

@@ -53,6 +53,10 @@ def redact_error(error: str) -> str:
 class FetchError(RuntimeError):
     """A download failed."""
 
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
 
 @dataclass(frozen=True)
 class FetchResult:
@@ -117,8 +121,12 @@ class HttpClient:
         self,
         url: str,
         params: _Params | None = None,
-        expect: Literal["json", "csv", "binary", "xlsx"] = "binary",
+        expect: Literal["json", "csv", "binary", "xlsx", "html"] = "binary",
+        *,
+        headers: Mapping[str, str] | None = None,
+        retry_delay_s: float = 0.0,
     ) -> FetchResult:
+        """Fetch a URL. retry_delay_s sets a minimum wait, doubling per attempt, between retries."""
         names = set(_CREDENTIAL_NAMES)
         url_redacted = redact_url(url)
         failure = "Invalid request"
@@ -137,7 +145,7 @@ class HttpClient:
             elif params:
                 request_url = request_url.copy_merge_params(params)
             url_redacted = _redact_url(str(request_url), names)
-            request = self._client.build_request("GET", request_url)
+            request = self._client.build_request("GET", request_url, headers=headers)
 
             for attempt in range(self._max_retries + 1):
                 try:
@@ -147,22 +155,24 @@ class HttpClient:
                     failure = f"Transport failure ({type(error).__name__})"
                     if attempt == self._max_retries:
                         break
-                    self._sleep(2 ** (attempt + 1))
+                    self._sleep(max(2 ** (attempt + 1), retry_delay_s * 2**attempt))
                     continue
                 status = response.status_code
                 if response.is_success:
                     content_type = response.headers.get("content-type", "")
                     media_type = content_type.partition(";")[0].strip().lower()
                     prefix = response.content.lstrip()[:9].lower()
-                    if media_type == "text/html" or prefix.startswith((b"<!doctype", b"<html")):
+                    if expect != "html" and (
+                        media_type == "text/html" or prefix.startswith((b"<!doctype", b"<html"))
+                    ):
                         failure = f"Received HTML while expecting {expect}"
                         break
                     return FetchResult(status, response.content, content_type, url_redacted)
 
                 failure = f"HTTP {status}"
                 if attempt == self._max_retries or not (status == 429 or 500 <= status < 600):
-                    break
-                self._sleep(_retry_delay(response, attempt))
+                    raise FetchError(f"{failure} for {url_redacted}", status_code=status)
+                self._sleep(max(_retry_delay(response, attempt), retry_delay_s * 2**attempt))
         except (httpx.InvalidURL, httpx.RequestError):
             # HTTPX exceptions may carry the original request and its credentials.
             pass

@@ -3,10 +3,10 @@
 instruments:
   BTC:
     calendar: 24x7
-    native_bars:
+    session:
       timezone: UTC
-      day_start: "00:00"
-      week_start: monday
+      open: "00:00"
+      close: "24:00"
     timeframes: [1d, 1w, 1M]
     history_start: 2013-01-01
     series:
@@ -27,10 +27,93 @@ instruments:
     cross_check:
       - [BTC.spot.bitstamp, BTC.spot.coinbase]
     fill_series: BTC.spot.coinbase
+  XAU:
+    calendar: metals_spot
+    session: { timezone: UTC, open: "00:00", close: "24:00" }
+    timeframes: [1d, 1w, 1M]
+    # Dukascopy's feed before 2003 differs (volume units, US-holiday closures, gaps): PRD §8.
+    history_start: 2003-01-01
+    series:
+      XAU.spot.dukascopy:
+        type: spot
+        source: dukascopy
+        symbol: XAUUSD
+        price: bid
+        ccy: USD
+        units: troy_oz
+        weekend: fold
+      XAU.tradable.GLD: &nyse_etf
+        type: tradable
+        source: yahoo
+        symbol: GLD
+        price: last_trade
+        ccy: USD
+        units: share
+        calendar: nyse
+        session: { timezone: America/New_York, open: "09:30", close: "16:00" }
+      XAU.tradable.IAU:
+        <<: *nyse_etf
+        symbol: IAU
+      XAU.futures.GC: &comex
+        type: futures
+        source: yahoo
+        symbol: GC=F
+        price: settlement
+        ccy: USD
+        units: troy_oz
+        # Yahoo publishes no COMEX daily bar on NYSE holidays (sources checked 2026-12-07).
+        calendar: nyse
+        session: { timezone: America/New_York, open: "18:00", close: "17:00" }
+    cross_check: []           # no like-for-like pair: spot, ETF and futures differ (PRD §8)
+    fill_series: XAU.tradable.GLD
+  XAG:
+    calendar: metals_spot
+    session: { timezone: UTC, open: "00:00", close: "24:00" }
+    timeframes: [1d, 1w, 1M]
+    history_start: 2003-01-01
+    series:
+      XAG.spot.dukascopy:
+        type: spot
+        source: dukascopy
+        symbol: XAGUSD
+        price: bid
+        ccy: USD
+        units: troy_oz
+        weekend: fold
+      XAG.tradable.SLV:
+        <<: *nyse_etf
+        symbol: SLV
+      XAG.futures.SI:
+        <<: *comex
+        symbol: SI=F
+    cross_check: []
+    fill_series: XAG.tradable.SLV
+  ASX200:
+    calendar: asx
+    session: { timezone: Australia/Sydney, open: "10:00", close: "16:15" }
+    timeframes: [1d, 1w, 1M]
+    history_start: 1992-11-23
+    series:
+      ASX200.spot.yahoo:
+        type: spot
+        source: yahoo
+        symbol: ^AXJO
+        price: close
+        ccy: AUD
+        units: index
+      ASX200.tradable.STW:
+        type: tradable
+        source: yahoo
+        symbol: STW.AX
+        price: last_trade
+        ccy: AUD
+        units: share
+    cross_check: []
+    fill_series: ASX200.tradable.STW
 
 # Non-bar series, curated into the observations table (ARCHITECTURE.md §4.5).
 # Ids are <INSTRUMENT>.<type>.<name>. Types: the price types above (never mixed with bars of the
-# same instrument), plus macro and positioning. frequency sets period_end: daily and weekly
+# same instrument), plus macro, positioning and onchain. frequency sets period_end: daily and weekly
 # observations end on their own date, monthly on the last day of the month.
 # FRED: symbol is the FRED series id. CFTC: symbol is the contract market code, dataset the
 # Public Reporting dataset id, and fields maps curated field names to the report's columns.
@@ -39,6 +122,8 @@ observations:
   SPX.spot.fred:             { source: fred, symbol: SP500,     frequency: daily,   units: index, alfred: false }
   NDX.spot.fred:             { source: fred, symbol: NASDAQ100, frequency: daily,   units: index }
   COPPER.monthly_context.fred: { source: fred, symbol: PCOPPUSDM, frequency: monthly, units: USD per metric ton }
+  XAU.monthly_context.worldbank: { source: worldbank, symbol: Gold, frequency: monthly, units: USD per troy oz }
+  XAG.monthly_context.worldbank: { source: worldbank, symbol: Silver, frequency: monthly, units: USD per troy oz }
   US.macro.DGS10:            { source: fred, symbol: DGS10,     frequency: daily,   units: percent }
   US.macro.DFII10:           { source: fred, symbol: DFII10,    frequency: daily,   units: percent }
   US.macro.DGS2:             { source: fred, symbol: DGS2,      frequency: daily,   units: percent }
@@ -101,3 +186,16 @@ observations:
       other_spread: other_rept_positions_spread
       nonreportable_long: nonrept_positions_long_all
       nonreportable_short: nonrept_positions_short_all
+  BTC.onchain.coinmetrics:
+    source: coinmetrics
+    symbol: btc
+    frequency: daily
+    units: mixed
+    fields:
+      price_usd: PriceUSD
+      market_cap_usd: CapMrktCurUSD
+      mvrv: CapMVRVCur
+      active_addresses: AdrActCnt
+      supply: SplyCur
+      realised_cap_derived: CapRealUSD_derived
+      realised_price_derived: PriceRealUSD_derived

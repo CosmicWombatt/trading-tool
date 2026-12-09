@@ -51,7 +51,7 @@ class CoinbaseAdapter:
         return payloads
 
     @staticmethod
-    def parse(content: bytes) -> pl.DataFrame:
+    def parse(content: bytes, name: str = "") -> pl.DataFrame:
         body = parse_json(content)
         if not isinstance(body, list):
             raise ParseError("Expected a Coinbase candles list")

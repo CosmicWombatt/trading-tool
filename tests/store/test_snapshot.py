@@ -152,6 +152,9 @@ def test_build_and_publish(roots: tuple[Path, Path]) -> None:
         "instruments.yaml",
         "curation.yaml",
         "calendars/24x7.yaml",
+        "calendars/asx.yaml",
+        "calendars/metals_spot.yaml",
+        "calendars/nyse.yaml",
         "calendars/us_federal.yaml",
     )
     assert inputs["config_hashes"] == {

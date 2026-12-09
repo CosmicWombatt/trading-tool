@@ -1,0 +1,36 @@
+# Spot gold and silver (Dukascopy): weekdays with no traded candle, as explicit dates.
+# Checked 2026-12-07 against Dukascopy's XAUUSD and XAGUSD day files 2003-2025 and hour files
+# for 2026 (both metals agree on every date): Good Friday has had no trading every year since
+# 2013; some Christmas and New Year days (and 2021-12-24) also had none, with no fixed rule.
+# Future Good Fridays are listed because the pattern held 2013-2026; future Christmas and New Year
+# days are not, so a closure there shows as a missing session until it is added.
+# Saturday candles are empty; Sunday-evening trading is folded into Monday (weekend: fold).
+from: 2003-01-01
+through: 2031-12-31
+holidays:
+  - 2003-01-01  # New Year's Day
+  - 2013-03-29  # Good Friday
+  - 2013-12-25  # Christmas
+  - 2014-04-18  # Good Friday
+  - 2015-04-03  # Good Friday
+  - 2015-12-25  # Christmas
+  - 2016-01-01  # New Year's Day
+  - 2016-03-25  # Good Friday
+  - 2017-04-14  # Good Friday
+  - 2018-03-30  # Good Friday
+  - 2019-04-19  # Good Friday
+  - 2020-04-10  # Good Friday
+  - 2020-12-25  # Christmas
+  - 2021-01-01  # New Year's Day
+  - 2021-04-02  # Good Friday
+  - 2021-12-24  # Christmas Eve (Christmas on Saturday)
+  - 2022-04-15  # Good Friday
+  - 2023-04-07  # Good Friday
+  - 2024-03-29  # Good Friday
+  - 2025-04-18  # Good Friday
+  - 2026-04-03  # Good Friday
+  - 2027-03-26  # Good Friday (expected)
+  - 2028-04-14  # Good Friday (expected)
+  - 2029-03-30  # Good Friday (expected)
+  - 2030-04-19  # Good Friday (expected)
+  - 2031-04-11  # Good Friday (expected)

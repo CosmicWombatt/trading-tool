@@ -1,5 +1,5 @@
 import shutil
-from datetime import date
+from datetime import date, time
 from pathlib import Path
 
 import pytest
@@ -31,20 +31,77 @@ def test_load_real_config() -> None:
     for series_id in (BITSTAMP, COINBASE):
         series = btc.series[series_id]
         assert (series.type, series.ccy, series.units) == ("spot", "USD", "BTC")
+        assert series.calendar == btc.calendar == "24x7"
+        assert series.session == btc.session
+        assert series.weekend == "keep"
+    assert btc.session.timezone.key == "UTC"
+    assert btc.session.open == time.min
+    assert btc.session.close is None
     assert btc.cross_check == ((BITSTAMP, COINBASE),)
     assert btc.fill_series == COINBASE
     assert btc.history_start == date(2013, 1, 1)
     assert btc.timeframes == ("1d", "1w", "1M")
-    assert config.curation.bar_delay_minutes == {"bitstamp": 5, "coinbase": 5}
+    assert config.curation.bar_delay_minutes == {
+        "bitstamp": 5,
+        "coinbase": 5,
+        "dukascopy": 15,
+        "yahoo": 60,
+    }
     assert config.curation.cross_check_close_pct == 0.005
     assert config.curation.cross_check_min_overlap == 250
     assert config.curation.cross_check_min_share == 0.99
     assert config.curation.cross_check_start == date(2018, 1, 1)
-    assert config.curation.jump_pct == {"BTC": 0.25}
+    assert config.curation.jump_pct == {"BTC": 0.25, "XAU": 0.07, "XAG": 0.12, "ASX200": 0.07}
     assert config.settings.holdout_start == date(2022, 1, 1)
     assert config.settings.holdout_end == date(2025, 12, 31)
     assert config.settings.stale_after_hours == 36
     assert config.calendars["24x7"] == frozenset()
+    assert config.bar_calendar("24x7").weekdays == frozenset(range(7))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("open", '"9:30"'), ("open", '"24:00"'), ("close", '"16:15:00"'), ("timezone", "unknown")],
+)
+def test_invalid_session(config_root: Path, field: str, value: str) -> None:
+    path = config_root / "config" / "instruments.yaml"
+    content = yaml.safe_load(path.read_text(encoding="utf-8"))
+    session = {"timezone": "UTC", "open": "00:00", "close": "24:00"}
+    session[field] = yaml.safe_load(value)
+    content["instruments"]["BTC"]["session"] = session
+    path.write_text(yaml.safe_dump(content), encoding="utf-8")
+    with pytest.raises(ConfigError, match=rf"instruments\.yaml.*session\.{field}"):
+        load_config(config_root)
+
+
+def test_unknown_calendar_weekday(config_root: Path) -> None:
+    path = config_root / "config" / "calendars" / "24x7.yaml"
+    path.write_text("holidays: []\nweekdays: [mon, thurs]\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match=r"24x7\.yaml.*weekdays.*thurs"):
+        load_config(config_root)
+
+
+def test_series_session_and_calendar_overrides(config_root: Path) -> None:
+    path = config_root / "config" / "calendars" / "nyse.yaml"
+    path.write_text(
+        "holidays: [2024-03-29]\nweekdays: [mon, tue, wed, thu, fri]\n", encoding="utf-8"
+    )
+    replace_config(
+        config_root,
+        "instruments.yaml",
+        f"{BITSTAMP}:",
+        f"{BITSTAMP}:\n        calendar: nyse\n        weekend: fold\n"
+        '        session: {timezone: America/New_York, open: "09:30", close: "16:00"}',
+    )
+
+    config = load_config(config_root)
+    btc = config.instruments["BTC"]
+    series = btc.series[BITSTAMP]
+    assert (series.calendar, series.weekend) == ("nyse", "fold")
+    assert series.session.timezone.key == "America/New_York"
+    assert (series.session.open, series.session.close) == (time(9, 30), time(16))
+    assert config.bar_calendar("nyse").weekdays == frozenset(range(5))
+    assert btc.series[COINBASE].session == btc.session
 
 
 @pytest.mark.parametrize("series_id", ["BTC.tradable.bitstamp", "XAU.spot.bitstamp"])
@@ -184,7 +241,7 @@ def test_secret_can_be_unset(
 
 def test_load_real_observations_and_releases() -> None:
     config = load_config(REPO_ROOT)
-    assert len(config.observations) == 19
+    assert len(config.observations) == 22
     gold = config.observations["XAU.positioning.cftc"]
     silver = config.observations["XAG.positioning.cftc"]
     assert gold.fields == silver.fields
@@ -205,7 +262,7 @@ def test_load_real_observations_and_releases() -> None:
     assert cpi.symbol == "CPIAUCSL"
     assert cpi.fields == {}
     assert cpi.dataset is None
-    assert config.calendar_from["us_federal"] == date(2000, 1, 1)
+    assert config.calendar_from["us_federal"] == date(1960, 1, 1)
     assert config.calendar_from["24x7"] is None
     assert config.calendar_through["us_federal"] == date(2031, 12, 31)
     assert config.calendar_through["24x7"] is None
@@ -213,6 +270,40 @@ def test_load_real_observations_and_releases() -> None:
     assert config.curation.releases is not None
     assert config.curation.releases.fred_times == {}
     assert len(config.curation.releases.cftc.overrides) == 22
+
+
+def test_load_coinmetrics_observation() -> None:
+    config = load_config(REPO_ROOT)
+    series = config.observations["BTC.onchain.coinmetrics"]
+    assert (series.instrument, series.type, series.source) == ("BTC", "onchain", "coinmetrics")
+    assert (series.symbol, series.frequency, series.units) == ("btc", "daily", "mixed")
+    assert series.fields == {
+        "price_usd": "PriceUSD",
+        "market_cap_usd": "CapMrktCurUSD",
+        "mvrv": "CapMVRVCur",
+        "active_addresses": "AdrActCnt",
+        "supply": "SplyCur",
+        "realised_cap_derived": "CapRealUSD_derived",
+        "realised_price_derived": "PriceRealUSD_derived",
+    }
+
+
+@pytest.mark.parametrize("delay", ["-1", "1.5", "true", '"24"'])
+def test_coinmetrics_delay_must_be_a_nonnegative_integer(config_root: Path, delay: str) -> None:
+    replace_config(config_root, "curation.yaml", "delay_hours: 24", f"delay_hours: {delay}")
+    with pytest.raises(ConfigError, match=r"curation\.yaml.*releases\.coinmetrics\.delay_hours"):
+        load_config(config_root)
+
+
+def test_coinmetrics_release_required_only_when_configured(config_root: Path) -> None:
+    replace_config(config_root, "curation.yaml", "  coinmetrics: { delay_hours: 24 }\n", "")
+    with pytest.raises(ConfigError, match=r"curation\.yaml.*releases\.coinmetrics"):
+        load_config(config_root)
+    path = config_root / "config" / "instruments.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    del data["observations"]["BTC.onchain.coinmetrics"]
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    load_config(config_root)
 
 
 def test_only_spx_has_alfred_disabled() -> None:
@@ -353,7 +444,7 @@ def test_cftc_calendar_requires_both_bounds(config_root: Path, bound: str) -> No
 
 
 def test_calendar_coverage_cannot_be_reversed(config_root: Path) -> None:
-    replace_config(config_root, "calendars/us_federal.yaml", "from: 2000-01-01", "from: 2032-01-01")
+    replace_config(config_root, "calendars/us_federal.yaml", "from: 1960-01-01", "from: 2032-01-01")
     with pytest.raises(ConfigError, match=r"us_federal\.yaml.*from.*through"):
         load_config(config_root)
 

@@ -14,7 +14,7 @@ from tt.sources.base import DAILY_BARS_SCHEMA, DailyBar
 from tt.sources.bitstamp import BitstampAdapter
 from tt.sources.coinbase import CoinbaseAdapter
 from tt.sources.http import HttpClient
-from tt.store.curate import OBSERVATIONS_SCHEMA, ParsedRaw, curate_bars
+from tt.store.curate import BARS_SCHEMA, OBSERVATIONS_SCHEMA, ParsedRaw, curate_bars
 
 REPO = Path(__file__).resolve().parents[2]
 LEFT = "BTC.spot.bitstamp"
@@ -35,7 +35,7 @@ def _curate(config: Config, series_id: str, raw: ParsedRaw) -> pl.DataFrame:
     return curate_bars(
         series,
         instrument,
-        config.calendars[instrument.calendar],
+        config.bar_calendar(series.calendar),
         config.curation.bar_delay_minutes[series.source],
         [raw],
     )
@@ -235,6 +235,52 @@ def test_gap_excludes_configured_holiday(config: Config) -> None:
     )
     report = run_checks(bars, with_holiday, AS_OF)
     assert all(issue.check != "gap" for issue in report.issues)
+
+
+def test_gap_uses_series_calendar_weekdays(config: Config) -> None:
+    btc = config.instruments["BTC"]
+    series = replace(btc.series[LEFT], calendar="nyse")
+    config = replace(
+        config,
+        instruments={"BTC": replace(btc, series={LEFT: series}, cross_check=())},
+        calendars={**config.calendars, "nyse": frozenset({date(2024, 3, 29)})},
+    )
+    fetched_at = datetime(2024, 4, 10, tzinfo=UTC)
+    stamps = [datetime(2024, 3, day, 13, 30, tzinfo=UTC) for day in range(25, 29)]
+    stamps.append(datetime(2024, 4, 1, 13, 30, tzinfo=UTC))
+    prices = [
+        (201.19000244140625, 201.9499969482422, 200.97000122070312, 200.99000549316406, 4034800),
+        (202.64999389648438, 202.75999450683594, 201.07000732421875, 201.63999938964844, 5752700),
+        (202.32000732421875, 203.22000122070312, 202.32000732421875, 203.10000610351562, 6041000),
+        (204.5399932861328, 206.0500030517578, 203.8699951171875, 205.72000122070312, 9194500),
+        (208.67999267578125, 208.72999572753906, 206.2899932861328, 207.82000732421875, 13677100),
+    ]
+    bars = pl.DataFrame(
+        [
+            (
+                LEFT,
+                "1d",
+                stamp,
+                stamp + timedelta(hours=6, minutes=30),
+                stamp.date(),
+                *ohlcv,
+                stamp + timedelta(hours=7),
+                "ok",
+            )
+            for stamp, ohlcv in zip(stamps, prices, strict=True)
+        ],
+        schema=BARS_SCHEMA,
+        orient="row",
+    )
+
+    assert [
+        issue for issue in run_checks(bars, config, fetched_at).issues if issue.check == "gap"
+    ] == []
+    missing = bars.filter(pl.col("label_date") != date(2024, 3, 27))
+    (gap,) = [
+        issue for issue in run_checks(missing, config, fetched_at).issues if issue.check == "gap"
+    ]
+    assert gap.detail == "Missing dates: 2024-03-27"
 
 
 def test_inconsistent_ohlc_warns(config: Config, bars: pl.DataFrame) -> None:

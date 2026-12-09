@@ -1,14 +1,52 @@
-"""Calculate observation release timestamps from configured schedules."""
+"""Calculate session and release timestamps from configured schedules."""
 
 from collections.abc import Set
 from datetime import UTC, date, datetime, time, timedelta
 
-from tt.config import Config, Releases
+from tt.config import Config, Releases, Session
 
 ONE_DAY = timedelta(days=1)
+# Vendors may stamp a bar after its close (Yahoo: the newest ASX bar at 16:25).
+LATE_STAMP_ALLOWANCE = timedelta(hours=1)
 
 
-def _check_coverage(day: date, calendar_from: date | None, through: date | None) -> None:
+def trading_date(stamp: datetime, session: Session) -> date:
+    """Return the local trading date identified by the source timestamp."""
+    local = stamp.astimezone(session.timezone)
+    day = local.date()
+    if session.close is not None and session.open >= session.close and local.time() >= session.open:
+        # An overnight session is labelled with the date on which it closes.
+        day += ONE_DAY
+    return day
+
+
+def session_bounds(day: date, session: Session) -> tuple[datetime, datetime]:
+    """Return UTC bounds for the session labelled with the given local trading date."""
+    first = day
+    last = day
+    close = session.close
+    if close is None:
+        last += ONE_DAY
+        close = time.min
+    elif session.open >= close:
+        first -= ONE_DAY
+    return (
+        datetime.combine(first, session.open, session.timezone).astimezone(UTC),
+        datetime.combine(last, close, session.timezone).astimezone(UTC),
+    )
+
+
+def check_session_stamp(stamp: datetime, day: date, session: Session) -> tuple[datetime, datetime]:
+    """Validate the source timestamp and return its session's UTC bounds."""
+    start, end = session_bounds(day, session)
+    if not start <= stamp < end + LATE_STAMP_ALLOWANCE:
+        raise ValueError(f"source timestamp {stamp.isoformat()} is outside its session for {day}")
+    if session.open == time.min and session.close is None and stamp != start:
+        raise ValueError(f"bar_start must be at 00:00:00 {session.timezone.key}")
+    return start, end
+
+
+def check_coverage(day: date, calendar_from: date | None, through: date | None) -> None:
     if calendar_from is not None and day < calendar_from:
         raise ValueError(f"{day} is before calendar coverage from {calendar_from}")
     if through is not None and day > through:
@@ -26,10 +64,10 @@ def nth_business_day_after(
     """Count weekdays after day, excluding holidays and requiring calendar coverage."""
     if n < 1:
         raise ValueError("n must be at least 1")
-    _check_coverage(day, calendar_from, through)
+    check_coverage(day, calendar_from, through)
     while n:
         day += ONE_DAY
-        _check_coverage(day, calendar_from, through)
+        check_coverage(day, calendar_from, through)
         if day.weekday() < 5 and day not in holidays:
             n -= 1
     return day
@@ -43,8 +81,10 @@ def cftc_available_at(position: date, dataset: str, config: Config) -> tuple[dat
     cftc = releases.cftc
     holidays = config.calendars[cftc.calendar]
     calendar_from = config.calendar_from[cftc.calendar]
+    if cftc.calendar_from is not None:
+        calendar_from = max(cftc.calendar_from, calendar_from or date.min)
     through = config.calendar_through[cftc.calendar]
-    _check_coverage(position, calendar_from, through)
+    check_coverage(position, calendar_from, through)
     override = next((rule for rule in cftc.overrides if rule.first <= position <= rule.last), None)
     estimated = False
     if override is not None and override.exact is not None:
@@ -62,7 +102,7 @@ def cftc_available_at(position: date, dataset: str, config: Config) -> tuple[dat
         release_day = max(release_day, backfill.not_before)
         estimated = True
 
-    _check_coverage(release_day, calendar_from, through)
+    check_coverage(release_day, calendar_from, through)
     available_at = datetime.combine(release_day, cftc.time, releases.timezone).astimezone(UTC)
     return available_at, estimated
 
@@ -74,3 +114,20 @@ def fred_available_at(series_id: str, vintage: date, releases: Releases) -> date
         vintage += ONE_DAY
         release_time = time.min
     return datetime.combine(vintage, release_time, releases.timezone).astimezone(UTC)
+
+
+def worldbank_release(period_end: date, config: Config) -> tuple[date, datetime]:
+    """Return the Pink Sheet release day and next-day midnight in UTC."""
+    releases = config.curation.releases
+    if releases is None or releases.worldbank is None:
+        raise ValueError("World Bank releases are not configured")
+    rule = releases.worldbank
+    day = nth_business_day_after(
+        period_end,
+        rule.business_days_after,
+        config.calendars[rule.calendar],
+        config.calendar_through[rule.calendar],
+        calendar_from=config.calendar_from[rule.calendar],
+    )
+    available_at = datetime.combine(day + ONE_DAY, time.min, releases.timezone).astimezone(UTC)
+    return day, available_at

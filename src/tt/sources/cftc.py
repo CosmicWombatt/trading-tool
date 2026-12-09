@@ -82,7 +82,7 @@ class CftcAdapter:
             offset += PAGE_SIZE
 
     @staticmethod
-    def parse(content: bytes) -> pl.DataFrame:
+    def parse(content: bytes, name: str = "") -> pl.DataFrame:
         rows: list[tuple[date, str, float, None]] = []
         dates: set[date] = set()
         for report in _reports(content):

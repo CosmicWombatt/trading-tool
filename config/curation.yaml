@@ -2,6 +2,8 @@
 bar_delay_minutes:        # available_at = bar_end + delay, per source
   bitstamp: 5
   coinbase: 5
+  dukascopy: 15           # keeps Friday's metals close inside the Saturday 00:15 UTC cutoff (PRD §8)
+  yahoo: 60               # margin for late official closes (PRD §8)
 cross_check:
   close_pct: 0.005        # aligned closes agree within 0.5% (PRD §8)
   min_overlap: 250        # below this: insufficient_overlap, single_source (FR-D4)
@@ -10,7 +12,10 @@ cross_check:
 quality:
   jump_pct:
     BTC: 0.25             # daily close-to-close move above this is a warning
-# When observations become knowable (ARCHITECTURE.md §4.5). Times are local to `timezone`.
+    XAU: 0.07             # metals and ASX 200: Claude's call, PRD §8
+    XAG: 0.12
+    ASX200: 0.07
+# When observations become knowable (ARCHITECTURE.md §4.5). Coin Metrics uses UTC.
 releases:
   timezone: America/New_York
   fred:
@@ -24,6 +29,7 @@ releases:
     early_window_days: 365
   cftc:
     calendar: us_federal
+    calendar_from: 2000-01-01  # CFTC release calendar coverage begins here.
     time: "15:30"
     # Third federal business day after the position date. Matches every documented holiday
     # shift (2026 schedule; special announcements 2008-2025) and is never earlier than the
@@ -61,3 +67,6 @@ releases:
       72hh-3qpy: { positions_before: 2010-01-01, not_before: 2010-05-07 }
       # Traders in Financial Futures history back to 2006 was published 2010-12-03; first live date not found.
       gpe5-46if: { positions_before: 2010-12-01, not_before: 2010-12-03 }
+  # Hours after midnight UTC at the end of the observation's day.
+  coinmetrics: { delay_hours: 24 }
+  worldbank: { calendar: us_federal, business_days_after: 3 }

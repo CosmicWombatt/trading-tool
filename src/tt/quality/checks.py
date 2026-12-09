@@ -3,12 +3,12 @@
 from bisect import bisect_left
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Literal
 
 import polars as pl
 
-from tt.config import Config, Curation
+from tt.config import BarCalendar, Config, Curation
 from tt.store.curate import BARS_SCHEMA, OBSERVATIONS_SCHEMA
 
 type Severity = Literal["blocking", "warning"]
@@ -146,13 +146,13 @@ def _bar_issues(bars: pl.DataFrame, as_of: datetime) -> list[Issue]:
 
 
 def _daily_issues(
-    series_id: str, daily: pl.DataFrame, holidays: frozenset[date], jump_pct: float | None
+    series_id: str, daily: pl.DataFrame, calendar: BarCalendar, jump_pct: float | None
 ) -> list[Issue]:
     issues: list[Issue] = []
     dates = set(daily["label_date"].to_list())
     first, last = min(dates), max(dates)
     expected = (first + timedelta(days=offset) for offset in range(1, (last - first).days))
-    missing = [day.isoformat() for day in expected if day not in dates and day not in holidays]
+    missing = [day.isoformat() for day in expected if day not in dates and calendar.expects(day)]
     if missing:
         issues.append(
             Issue("gap", "warning", series_id, "1d", None, "Missing dates: " + ", ".join(missing))
@@ -239,20 +239,20 @@ def run_checks(bars: pl.DataFrame, config: Config, as_of: datetime) -> QualityRe
         group["series_id"][0]: group.sort("bar_start")
         for group in daily.partition_by("series_id", maintain_order=True)
     }
-    instrument_by_series = {
-        series_id: instrument
+    series_by_id = {
+        series_id: series
         for instrument in config.instruments.values()
-        for series_id in instrument.series
+        for series_id, series in instrument.series.items()
     }
     for series_id, group in daily_by_series.items():
-        instrument = instrument_by_series.get(series_id)
-        if instrument is not None:
+        series = series_by_id.get(series_id)
+        if series is not None:
             issues.extend(
                 _daily_issues(
                     series_id,
                     group,
-                    config.calendars[instrument.calendar],
-                    config.curation.jump_pct.get(instrument.id),
+                    config.bar_calendar(series.calendar),
+                    config.curation.jump_pct.get(series.instrument),
                 )
             )
 

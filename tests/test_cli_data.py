@@ -6,6 +6,7 @@ from shutil import copytree
 import httpx
 import pytest
 from typer.testing import CliRunner, Result
+from worldbank_fixture import HOSTS, PAGE, WORKBOOK, pink_sheet, worldbank_response
 
 from tt import cli
 from tt.config import load_config
@@ -21,6 +22,43 @@ NOW = datetime(2026, 11, 30, 12, tzinfo=UTC)
 MARCH_1 = date(2024, 3, 1)
 FRED_HOST = "api.stlouisfed.org"
 CFTC_HOST = "publicreporting.cftc.gov"
+COINMETRICS_HOST = "community-api.coinmetrics.io"
+YAHOO_HOST = "query1.finance.yahoo.com"
+DUKASCOPY_HOST = "datafeed.dukascopy.com"
+HANDCHECKED = Path(__file__).parent / "fixtures/handchecked"
+# Yahoo symbol -> a recorded payload from the same exchange session and calendar.
+YAHOO_FIXTURES = {
+    "GLD": "yahoo_GLD_2024-03-18_3w.json",
+    "IAU": "yahoo_GLD_2024-03-18_3w.json",
+    "SLV": "yahoo_GLD_2024-03-18_3w.json",
+    "GC=F": "yahoo_GC_2024-03-18_3w.json",
+    "SI=F": "yahoo_GC_2024-03-18_3w.json",
+    "^AXJO": "yahoo_AXJO_2024-03-18_3w.json",
+    "STW.AX": "yahoo_AXJO_2024-03-18_3w.json",
+}
+YAHOO_FIXTURES_BY_SERIES = (
+    "XAU.tradable.GLD",
+    "XAU.tradable.IAU",
+    "XAU.futures.GC",
+    "XAG.tradable.SLV",
+    "XAG.futures.SI",
+    "ASX200.spot.yahoo",
+    "ASX200.tradable.STW",
+)
+YAHOO_START = datetime(2024, 3, 18, tzinfo=UTC)
+EMPTY_CHART = {
+    "chart": {
+        "result": [
+            {
+                "timestamp": [],
+                "indicators": {
+                    "quote": [{k: [] for k in ("open", "high", "low", "close", "volume")}]
+                },
+            }
+        ],
+        "error": None,
+    }
+}
 
 
 @pytest.fixture
@@ -36,6 +74,21 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def recorded_response(request: httpx.Request) -> httpx.Response:
     params = request.url.params
+    if request.url.host in HOSTS:
+        return worldbank_response(request)
+    if request.url.host == YAHOO_HOST:
+        symbol = request.url.path.rsplit("/", 1)[1]
+        period1 = datetime.fromtimestamp(int(params["period1"]), UTC)
+        period2 = datetime.fromtimestamp(int(params["period2"]), UTC)
+        if period1 <= YAHOO_START < period2:
+            return httpx.Response(200, content=(HANDCHECKED / YAHOO_FIXTURES[symbol]).read_bytes())
+        return httpx.Response(200, json=EMPTY_CHART)
+    if request.url.host == DUKASCOPY_HOST:
+        if request.url.path.endswith("/2025/BID_candles_day_1.bi5"):
+            return httpx.Response(
+                200, content=(FIXTURES / "dukascopy_XAUUSD_2025_day.bi5").read_bytes()
+            )
+        return httpx.Response(200, content=b"")
     if request.url.host == FRED_HOST:
         if request.url.path.endswith("/vintagedates"):
             return httpx.Response(200, json={"count": 1, "vintage_dates": ["1972-07-21"]})
@@ -43,6 +96,10 @@ def recorded_response(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"count": 0, "observations": []})
     if request.url.host == CFTC_HOST:
         return httpx.Response(200, json=[])
+    if request.url.host == COINMETRICS_HOST:
+        return httpx.Response(
+            200, content=(FIXTURES / "coinmetrics_btc_2024-03-25_7d.json").read_bytes()
+        )
     if request.url.host == "www.bitstamp.net":
         start = datetime.fromtimestamp(int(params["start"]), UTC).date()
         days = int(params["limit"])
@@ -94,12 +151,15 @@ def test_update(repo: Path, mock_http: list[httpx.Request]) -> None:
     assert "api_key" not in result.output
     assert "insufficient_overlap, 14 aligned closes" in result.stdout
     rows = Manifest(data_root / "tt.duckdb").rows()
-    assert len(rows) == sum(not request.url.path.endswith("/vintagedates") for request in mock_http)
-    observations = load_config(repo).observations
+    assert len(rows) == sum(
+        str(request.url) != PAGE and not request.url.path.endswith("/vintagedates")
+        for request in mock_http
+    )
+    config = load_config(repo)
+    bar_series = [s for instrument in config.instruments.values() for s in instrument.series]
     assert {(row.series_id, row.status) for row in rows} == {
-        (BITSTAMP, "ok"),
-        (COINBASE, "ok"),
-        *((series_id, "ok") for series_id in observations),
+        *((series_id, "ok") for series_id in bar_series),
+        *((series_id, "ok") for series_id in config.observations),
     }
     from tt.access import DataAccess
 
@@ -108,6 +168,31 @@ def test_update(repo: Path, mock_http: list[httpx.Request]) -> None:
     assert access.bars(series_id=COINBASE, timeframe="1d").height == 14
     assert access.bars(series_id=BITSTAMP, timeframe="1d").height == 14
     assert access.quality()["cross_checks"][0]["n_overlap"] == 14
+    for series_id in YAHOO_FIXTURES_BY_SERIES:
+        assert access.bars(series_id=series_id, timeframe="1d").height > 0, series_id
+    for series_id in ("XAU.spot.dukascopy", "XAG.spot.dukascopy"):
+        assert access.bars(series_id=series_id, timeframe="1d").height > 0, series_id
+
+    check = invoke("check")
+    assert check.exit_code == 0, check.output
+    for series_id in (*YAHOO_FIXTURES_BY_SERIES, "XAU.spot.dukascopy", "XAG.spot.dukascopy"):
+        # One run per series: weekends and Good Friday do not split it.
+        assert check.stdout.count(f"{series_id} single_source:") == 1, series_id
+    assert "XAU.tradable.GLD single_source: 2024-03-18..2024-04-05 (14 days)" in check.stdout
+    paired = {pair[side] for pair in access.quality()["cross_checks"] for side in ("left", "right")}
+    assert paired == {BITSTAMP, COINBASE}
+    onchain = access.observations(series_id="BTC.onchain.coinmetrics")
+    assert onchain.height == 49
+    assert onchain["estimated"].all()
+    for instrument, values in (("XAU", [2034.48, 2023.27, 2158.37]), ("XAG", [23.08, 24.64])):
+        series_id = f"{instrument}.monthly_context.worldbank"
+        monthly = access.observations(series_id=series_id, field="value")
+        assert monthly["value"].to_list() == values
+        (raw,) = RawStore(data_root).list_files("worldbank", series_id)
+        assert raw.path.suffix == ".xlsx"
+        assert raw.path.read_bytes() == pink_sheet()
+        (row,) = Manifest(data_root / "tt.duckdb").rows(series_id=series_id)
+        assert row.request_url_redacted == WORKBOOK
 
 
 def test_update_with_one_source_failing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

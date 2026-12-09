@@ -42,7 +42,7 @@ def _latest_stored_day(store: RawStore, source: str, series_id: str) -> date | N
     parse = get_parser(source)
     latest: date | None = None
     for raw_file in store.list_files(source, series_id):
-        bars = parse(raw_file.path.read_bytes())
+        bars = parse(raw_file.path.read_bytes(), raw_file.path.name)
         if bars.height:
             newest = bars["bar_start"].max()
             assert isinstance(newest, datetime)
@@ -51,11 +51,15 @@ def _latest_stored_day(store: RawStore, source: str, series_id: str) -> date | N
     return latest
 
 
-def _latest_observation_start(files: list[RawFile], source: str) -> date | None:
+def _latest_observation_start(
+    files: list[RawFile], source: str, *, field: str | None = None
+) -> date | None:
     parse = get_parser(source)
     latest: dict[str, date] = {}
     for raw_file in files:
-        observations = parse(raw_file.path.read_bytes())
+        observations = parse(raw_file.path.read_bytes(), raw_file.path.name)
+        if field is not None:
+            observations = observations.filter(observations["field"] == field)
         for column in ("realtime_start", "period_date"):
             newest = observations[column].max()
             if isinstance(newest, date) and (column not in latest or newest > latest[column]):
@@ -98,7 +102,8 @@ def fetch_all(
                 # Resume from stored data so a partial backfill cannot leave a hole.
                 if instrument is None:
                     files = store.list_files(source, series.id)
-                    start = _latest_observation_start(files, source)
+                    field = series.symbol if source == "worldbank" else None
+                    start = _latest_observation_start(files, source, field=field)
                     if files and (latest is None or files[-1].fetched_at > latest):
                         latest = files[-1].fetched_at
                 else:
