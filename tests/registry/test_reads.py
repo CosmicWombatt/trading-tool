@@ -29,49 +29,69 @@ def test_registry_read_modes(registry: Registry, run_repo: Path, count_runner: R
 
     with registry._connection() as conn:
         conn.execute(
-            """
-            INSERT INTO runs SELECT * REPLACE (
-                'confirm-attempt' AS attempt_id, 'confirm' AS mode, 'v2' AS variant_id
-            ) FROM runs WHERE attempt_id = ?
-            """,
+            "INSERT INTO verdicts (family_id, variant_id, stage, verdict, attempt_id) "
+            "VALUES ('F0003', 'v1', 'dev', 'supported', ?)",
             [dev_attempt.attempt_id],
         )
-        conn.execute(
-            "INSERT INTO metrics VALUES ('confirm-attempt', 'BTC.spot.test', 'n', 3, NULL, NULL)"
-        )
-        conn.execute(
-            "INSERT INTO trades VALUES ('confirm-attempt', ?, 'BTC.spot.test', ?, 'spot', 0, 0)",
-            [now, now],
-        )
-        conn.execute(
-            "INSERT INTO verdicts (family_id, variant_id, stage, verdict, attempt_id) "
-            "VALUES ('F0003', 'v2', 'confirm', 'supported', 'confirm-attempt')"
-        )
-        conn.execute("INSERT INTO trials VALUES ('F0003', 'v2', 'confirm-attempt')")
+        for mode, variant, stage in (("confirm", "v2", "confirm"), ("live", "v3", "forward")):
+            attempt_id = f"{mode}-attempt"
+            conn.execute(
+                """
+                INSERT INTO runs SELECT * REPLACE (
+                    ? AS attempt_id, ? AS mode, ? AS variant_id
+                ) FROM runs WHERE attempt_id = ?
+                """,
+                [attempt_id, mode, variant, dev_attempt.attempt_id],
+            )
+            conn.execute(
+                "INSERT INTO metrics VALUES (?, 'BTC.spot.test', 'n', 3, NULL, NULL)", [attempt_id]
+            )
+            conn.execute(
+                "INSERT INTO trades VALUES (?, ?, 'BTC.spot.test', ?, 'spot', 0, 0)",
+                [attempt_id, now, now],
+            )
+            conn.execute(
+                "INSERT INTO verdicts (family_id, variant_id, stage, verdict, attempt_id) "
+                "VALUES ('F0003', ?, ?, 'supported', ?)",
+                [variant, stage, attempt_id],
+            )
+            conn.execute(
+                "INSERT INTO trials SELECT * REPLACE (? AS variant_id, ? AS first_attempt_id) "
+                "FROM trials WHERE first_attempt_id = ?",
+                [variant, attempt_id, dev_attempt.attempt_id],
+            )
 
-    def assert_hidden(reader: RegistryReader) -> None:
-        assert reader.runs()["attempt_id"].to_list() == [dev_attempt.attempt_id]
-        assert reader.runs("F0004").is_empty()
-        assert reader.metrics(dev_attempt.attempt_id).height == 2
-        assert reader.metrics("confirm-attempt").is_empty()
-        assert reader.trades("confirm-attempt").is_empty()
-        assert reader.verdicts("F0003").is_empty()
-        assert reader.trials("F0003")["first_attempt_id"].to_list() == [dev_attempt.attempt_id]
+    def assert_dev() -> None:
+        assert dev.runs()["attempt_id"].to_list() == [dev_attempt.attempt_id]
+        assert dev.runs("F0004").is_empty()
+        assert dev.metrics(dev_attempt.attempt_id).height == 2
+        for attempt_id in ("confirm-attempt", "live-attempt"):
+            assert dev.metrics(attempt_id).is_empty()
+            assert dev.trades(attempt_id).is_empty()
+        assert dev.verdicts("F0003")["stage"].to_list() == ["dev"]
+        assert dev.trials("F0003")["first_attempt_id"].to_list() == [dev_attempt.attempt_id]
 
     dev = RegistryReader(registry, "dev")
     live = RegistryReader(registry, "live")
-    assert_hidden(dev)
-    assert_hidden(live)
+    assert_dev()
+    live_attempts = {dev_attempt.attempt_id, "live-attempt"}
+    assert set(live.runs()["attempt_id"]) == live_attempts
+    assert set(live.trials("F0003")["first_attempt_id"]) == live_attempts
+    assert live.metrics("live-attempt")["value"].to_list() == [3.0]
+    assert live.trades("live-attempt").height == 1
+    assert live.metrics("confirm-attempt").is_empty()
+    assert live.trades("confirm-attempt").is_empty()
+    assert live.verdicts()["stage"].to_list() == ["dev", "forward"]
 
     with registry._connection() as conn:
         conn.execute("UPDATE families SET confirmed_at = ? WHERE family_id = 'F0003'", [now])
 
-    assert set(live.runs("F0003")["attempt_id"]) == {dev_attempt.attempt_id, "confirm-attempt"}
+    assert set(live.runs("F0003")["attempt_id"]) == live_attempts | {"confirm-attempt"}
     assert live.metrics("confirm-attempt")["value"].to_list() == [3.0]
     assert live.trades("confirm-attempt").height == 1
-    assert live.verdicts()["stage"].to_list() == ["confirm"]
-    assert live.trials().height == 2
-    assert_hidden(dev)
+    assert live.verdicts()["stage"].to_list() == ["dev", "confirm", "forward"]
+    assert set(live.trials()["first_attempt_id"]) == live_attempts | {"confirm-attempt"}
+    assert_dev()
 
     with pytest.raises(ValueError):
         RegistryReader(registry, "confirm")

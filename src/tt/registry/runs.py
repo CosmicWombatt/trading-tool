@@ -1,5 +1,7 @@
 """Record evaluation attempts and replay their metrics."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import math
@@ -9,8 +11,9 @@ from collections.abc import Callable
 from dataclasses import astuple, dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from tt.access import DataAccess
+from tt.access import DataAccess, load_holdout_settings
 from tt.config import load_settings
 from tt.registry import Registry
 from tt.registry.families import (
@@ -20,7 +23,13 @@ from tt.registry.families import (
     check_family,
     family_path,
     family_sha256,
+    params_sha256,
 )
+
+if TYPE_CHECKING:
+    from duckdb import DuckDBPyConnection
+
+    from tt.registry.confirm import ConfirmGrant
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -86,7 +95,11 @@ def new_attempt_id(now: datetime) -> str:
 
 def git_state(repo_root: Path) -> tuple[str, bool]:
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_root, text=True)
-    status = subprocess.check_output(["git", "status", "--porcelain"], cwd=repo_root, text=True)
+    status = subprocess.check_output(
+        ["git", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
+        cwd=repo_root,
+        text=True,
+    )
     return commit.strip(), bool(status)
 
 
@@ -125,6 +138,7 @@ def execute(
     snapshot_id: str | None = None,
     seed: int | None = None,
     replay_of: str | None = None,
+    grant: ConfirmGrant | None = None,
 ) -> Attempt:
     family, family_hash, _ = check_family(registry, repo_root, family_id)
     variant = next((item for item in family.variants if item.id == variant_id), None)
@@ -132,10 +146,25 @@ def execute(
         raise FamilyError(f"{family_id}: unknown variant {variant_id!r}")
     if initiator not in ("owner", "codex", "ai"):
         raise ValueError(f"Unknown run initiator: {initiator!r}")
-    if mode != "dev":
-        raise ValueError(f"Execution requires dev mode, got {mode!r}")
-    if isinstance(start, datetime) or isinstance(end, datetime) or start > end:
+    if mode not in ("dev", "confirm"):
+        raise ValueError(f"Execution requires dev or confirm mode, got {mode!r}")
+    if mode == "confirm":
+        if grant is None or grant.family_id != family_id:
+            raise ValueError(f"Confirm execution requires a grant for {family_id}")
+        if initiator != "owner":
+            raise PermissionError("Confirm mode is only available to the owner")
+    elif grant is not None:
+        raise ValueError("A grant is only accepted in confirm mode")
+    if (
+        not isinstance(start, date)
+        or not isinstance(end, date)
+        or isinstance(start, datetime)
+        or isinstance(end, datetime)
+        or start > end
+    ):
         raise ValueError("Run start and end must be calendar dates in chronological order")
+    if mode == "dev" and end >= load_holdout_settings().holdout_start:
+        raise ValueError("Dev run end must be before the holdout start")
 
     started_at = now()
     attempt_id = new_attempt_id(started_at)
@@ -151,7 +180,7 @@ def execute(
         "config_hash": "",
         "seed": 0,
     }
-    key = run_key(**fields)
+    key = ""
     # Commit the attempt before setup so a process exit during setup is visible too.
     with registry._connection() as conn:
         conn.execute(
@@ -185,10 +214,12 @@ def execute(
             if not -(1 << 63) <= effective_seed < 1 << 63:
                 raise ValueError("Run seed must fit in a signed 64-bit integer")
             fields["seed"] = effective_seed
-            access = DataAccess("dev", data_root, snapshot_id)
+            access = DataAccess(mode, data_root, snapshot_id, grant=grant)
             fields["snapshot_id"] = access.snapshot_id
         finally:
-            key = run_key(**fields)
+            # Snapshot setup comes last, after the commit, config hash and seed are known.
+            if fields["snapshot_id"]:
+                key = run_key(**fields)
             with registry._connection() as conn:
                 conn.execute(
                     """
@@ -206,6 +237,7 @@ def execute(
                     ],
                 )
 
+        params_hash = params_sha256(variant)
         metrics = (runner or runner_for(family))(
             access, family, variant, start, end, effective_seed
         )
@@ -221,8 +253,9 @@ def execute(
                     [(attempt_id, *astuple(item)) for item in metrics],
                 )
             conn.execute(
-                "INSERT INTO trials VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-                [family_id, variant_id, attempt_id],
+                "INSERT INTO trials (family_id, variant_id, params_sha256, first_attempt_id) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                [family_id, variant_id, params_hash, attempt_id],
             )
             conn.execute(
                 "UPDATE runs SET status = 'ok', finished_at = ? WHERE attempt_id = ?",
@@ -320,6 +353,16 @@ def _compare_metrics(original: list[Metric], replayed: list[Metric]) -> list[str
     return differences
 
 
+def _stored_metrics(conn: DuckDBPyConnection, attempt_id: str) -> list[Metric]:
+    return [
+        Metric(*row)
+        for row in conn.execute(
+            "SELECT series, metric, value, ci_low, ci_high FROM metrics WHERE attempt_id = ?",
+            [attempt_id],
+        ).fetchall()
+    ]
+
+
 def replay(
     registry: Registry,
     repo_root: Path,
@@ -348,13 +391,7 @@ def replay(
             raise ReplayError("Only dev runs can be replayed")
         if status != "ok":
             raise ReplayError(f"Attempt {attempt_id} must have status ok to be replayed")
-        original = [
-            Metric(*metric_row)
-            for metric_row in conn.execute(
-                "SELECT series, metric, value, ci_low, ci_high FROM metrics WHERE attempt_id = ?",
-                [attempt_id],
-            ).fetchall()
-        ]
+        original = _stored_metrics(conn, attempt_id)
 
     try:
         current_hash = family_sha256(family_path(repo_root, family_id))
@@ -379,9 +416,10 @@ def replay(
         seed=seed,
         replay_of=attempt_id,
     )
-    differences = (
-        _compare_metrics(original, attempt.metrics)
-        if attempt.status == "ok"
-        else [attempt.error or f"Replay attempt ended with status {attempt.status}"]
-    )
+    if attempt.status == "ok":
+        with registry._connection() as conn:
+            replayed = _stored_metrics(conn, attempt.attempt_id)
+        differences = _compare_metrics(original, replayed)
+    else:
+        differences = [attempt.error or f"Replay attempt ended with status {attempt.status}"]
     return ReplayResult(attempt_id, attempt, not differences, differences)

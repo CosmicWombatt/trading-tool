@@ -1,6 +1,7 @@
 """Validate hypothesis family files and enforce their registry locks."""
 
 import hashlib
+import json
 import math
 import re
 from dataclasses import dataclass
@@ -40,6 +41,11 @@ _OPTIONAL_FIELDS = frozenset({"inspiration", "supersedes"})
 class Variant:
     id: str
     params: dict[object, object]
+
+
+def params_sha256(variant: Variant) -> str:
+    encoded = json.dumps(variant.params, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)

@@ -1,39 +1,81 @@
 """Mode-checked access to a pinned curated snapshot."""
 
+from __future__ import annotations
+
 import json
 import re
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+import duckdb
 import polars as pl
 
-from tt.config import load_settings
+from tt.config import Settings, load_settings
 from tt.paths import find_repo_root
 from tt.store.curate import BARS_SCHEMA, OBSERVATIONS_SCHEMA
 from tt.store.snapshot import read_current
 
+if TYPE_CHECKING:
+    from tt.registry.confirm import ConfirmGrant
+
 # The holdout dates always come from this repository's config, never from a caller's data root.
 _REPO_ROOT = find_repo_root(Path(__file__).parent)
+
+
+def load_holdout_settings() -> Settings:
+    """Load the repository settings that define the shared holdout boundaries."""
+    return load_settings(_REPO_ROOT)
 
 
 class HoldoutError(PermissionError):
     """The requested read would exceed the mode's holdout boundary."""
 
 
+def _registry_has(db_path: Path, query: str, params: list[str]) -> bool:
+    try:
+        with duckdb.connect(str(db_path), read_only=True) as connection:
+            return connection.execute(query, params).fetchone() is not None
+    except duckdb.Error:
+        # An unavailable registry cannot authorize holdout access.
+        return False
+
+
 class DataAccess:
-    def __init__(self, mode: str, data_root: Path, snapshot_id: str | None = None) -> None:
-        if mode == "confirm":
-            raise NotImplementedError("confirm mode arrives in Phase 2.1 task 4")
-        if mode not in ("dev", "live"):
+    def __init__(
+        self,
+        mode: str,
+        data_root: Path,
+        snapshot_id: str | None = None,
+        *,
+        grant: ConfirmGrant | None = None,
+        family_id: str | None = None,
+    ) -> None:
+        if mode not in ("dev", "confirm", "live"):
             raise ValueError(f"Unknown data access mode: {mode!r}")
+        if grant is not None and mode != "confirm":
+            raise ValueError("A grant is only accepted in confirm mode")
+        if family_id is not None and mode != "live":
+            raise ValueError("A family id is only accepted in live mode")
+
+        self._mode = mode
+        self._db_path = data_root / "tt.duckdb"
+        self._grant = grant
+        self._family_id = family_id
+        if mode == "confirm":
+            from tt.registry.confirm import ConfirmGrant
+
+            if not isinstance(grant, ConfirmGrant):
+                raise HoldoutError("Confirm mode requires a registry-recorded ConfirmGrant")
+            self._require_active_grant()
+
         if (
             snapshot_id is not None
             and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", snapshot_id) is None
         ):
             raise ValueError(f"Invalid snapshot id: {snapshot_id!r}")
 
-        self._mode = mode
-        self._settings = load_settings(_REPO_ROOT) if mode == "dev" else None
+        self._settings = load_holdout_settings() if mode != "live" else None
 
         pinned_id = snapshot_id
         if pinned_id is None:
@@ -58,13 +100,14 @@ class DataAccess:
     @property
     def holdout(self) -> tuple[datetime, datetime]:
         """Return the holdout's inclusive start and exclusive end in UTC."""
-        settings = self._settings or load_settings(_REPO_ROOT)
+        settings = self._settings or load_holdout_settings()
         return (
             datetime.combine(settings.holdout_start, time.min, tzinfo=UTC),
             datetime.combine(settings.holdout_end + timedelta(days=1), time.min, tzinfo=UTC),
         )
 
     def bars(self, series_id: str | None = None, timeframe: str | None = None) -> pl.DataFrame:
+        self._require_active_grant()
         bars = self._scan_bars(series_id, timeframe)
         if self._mode == "dev":
             # bar_end is a backstop in case a bar's available_at was set too early.
@@ -72,6 +115,8 @@ class DataAccess:
             bars = bars.filter(
                 (pl.col("available_at") < holdout_start) & (pl.col("bar_end") <= holdout_start)
             )
+        elif self._mode == "confirm":
+            bars = bars.filter(pl.col("available_at") < self.holdout[1])
         return bars.collect()
 
     def outcome_bars(
@@ -84,10 +129,14 @@ class DataAccess:
         if after >= until:
             raise ValueError("after must be earlier than until")
 
+        self._require_active_grant()
         holdout_start, holdout_end = self.holdout
         if self._mode == "dev" and until > holdout_start:
             raise HoldoutError("Outcome window extends past the dev cutoff")
-        if self._mode == "live" and until > holdout_start and after < holdout_end:
+        if self._mode == "confirm" and until > holdout_end:
+            raise HoldoutError("Outcome window extends past the confirm cutoff")
+        guard_live = self._mode == "live" and not self._family_is_confirmed()
+        if guard_live and until > holdout_start and after < holdout_end:
             raise HoldoutError("Outcome window overlaps the holdout")
 
         bars = (
@@ -97,7 +146,7 @@ class DataAccess:
             .sort("bar_start")
             .collect()
         )
-        if self._mode == "live":
+        if guard_live:
             overlaps = (pl.col("bar_start") < holdout_end) & (pl.col("bar_end") > holdout_start)
             if not bars.filter(overlaps).is_empty():
                 raise HoldoutError("An outcome bar overlaps the holdout")
@@ -112,6 +161,7 @@ class DataAccess:
         return bars
 
     def observations(self, series_id: str | None = None, field: str | None = None) -> pl.DataFrame:
+        self._require_active_grant()
         path = self._path / "observations.parquet"
         if not path.exists() and "observations" not in self._read_quality():
             return pl.DataFrame(schema=OBSERVATIONS_SCHEMA)
@@ -122,12 +172,49 @@ class DataAccess:
             observations = observations.filter(pl.col("field") == field)
         if self._mode == "dev":
             observations = observations.filter(pl.col("available_at") < self.holdout[0])
+        elif self._mode == "confirm":
+            observations = observations.filter(pl.col("available_at") < self.holdout[1])
         return observations.collect()
 
     def quality(self) -> dict:
-        if self._mode == "dev":
+        if self._mode != "live":
             raise HoldoutError("Quality reports are available only in live mode")
         return self._read_quality()
 
     def _read_quality(self) -> dict:
         return json.loads((self._path / "quality.json").read_bytes())
+
+    def _require_active_grant(self) -> None:
+        grant = self._grant
+        if grant is not None and not _registry_has(
+            self._db_path,
+            """
+            SELECT 1 FROM holdout_events JOIN families USING (family_id)
+            WHERE family_id = ? AND grant_id = ? AND sha256 = ? AND confirmed_at IS NULL
+            """,
+            [grant.family_id, grant.grant_id, grant.family_sha256],
+        ):
+            raise HoldoutError("The confirm grant does not match an open holdout event")
+
+    def _family_is_confirmed(self) -> bool:
+        return self._family_id is not None and _registry_has(
+            self._db_path,
+            "SELECT 1 FROM families WHERE family_id = ? AND confirmed_at IS NOT NULL",
+            [self._family_id],
+        )
+
+
+def access_for(
+    initiator: str,
+    mode: str,
+    data_root: Path,
+    snapshot_id: str | None = None,
+    *,
+    grant: ConfirmGrant | None = None,
+    family_id: str | None = None,
+) -> DataAccess:
+    if initiator not in ("owner", "codex", "ai"):
+        raise ValueError(f"Unknown access initiator: {initiator!r}")
+    if mode == "confirm" and initiator != "owner":
+        raise PermissionError("Confirm mode is only available to the owner")
+    return DataAccess(mode, data_root, snapshot_id, grant=grant, family_id=family_id)

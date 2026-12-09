@@ -156,7 +156,7 @@ def test_registry_schema_coexists_with_scenario_store(tmp_path: Path) -> None:
             "git_dirty snapshot_id config_hash seed initiator status error replay_of started_at "
             "finished_at"
         ),
-        "trials": "family_id variant_id first_attempt_id",
+        "trials": "family_id variant_id params_sha256 first_attempt_id",
         "metrics": "attempt_id series metric value ci_low ci_high",
         "trades": (
             "attempt_id decision_at fill_series fill_bar_end price_type cost_bps first_return"

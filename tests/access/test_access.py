@@ -9,10 +9,10 @@ from tt.store.curate import OBSERVATIONS_SCHEMA
 from tt.store.raw import RawStore
 
 
-def test_confirm_mode_is_unimplemented(tmp_path: Path) -> None:
-    from tt.access import DataAccess
+def test_confirm_mode_requires_a_grant(tmp_path: Path) -> None:
+    from tt.access import DataAccess, HoldoutError
 
-    with pytest.raises(NotImplementedError, match=r"confirm mode arrives in Phase 2\.1 task 4"):
+    with pytest.raises(HoldoutError):
         DataAccess("confirm", tmp_path / "data")
 
 

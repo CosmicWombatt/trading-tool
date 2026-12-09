@@ -1,13 +1,15 @@
 import hashlib
 import random
 import re
+import subprocess
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+import duckdb
 import pytest
 
-from tt.registry import Registry
+from tt.registry import Registry, runs
 from tt.registry.families import FamilyError, FamilyLockError, lock_family
 from tt.registry.runs import (
     RUNNERS,
@@ -81,9 +83,42 @@ def test_execute_and_repeat(
             "SELECT series, metric, value FROM metrics WHERE attempt_id = ? ORDER BY metric",
             [first.attempt_id],
         ).fetchall() == [("BTC.spot.test", "draw", draw), ("BTC.spot.test", "n_bars", 1.0)]
-        assert conn.execute("SELECT * FROM trials").fetchall() == [
-            ("F0003", "v1", first.attempt_id)
-        ]
+        assert conn.execute(
+            "SELECT family_id, variant_id, first_attempt_id FROM trials"
+        ).fetchall() == [("F0003", "v1", first.attempt_id)]
+
+
+def test_trials_count_distinct_parameters(
+    registry: Registry, family_file: Path, evaluate: Callable[..., Attempt]
+) -> None:
+    def trials() -> set[tuple[str, str]]:
+        with registry._connection() as conn:
+            return set(
+                conn.execute(
+                    "SELECT params_sha256, first_attempt_id FROM trials "
+                    "WHERE family_id = 'F0003' AND variant_id = 'v1'"
+                ).fetchall()
+            )
+
+    first = evaluate()
+    assert first.status == "ok"
+    initial = hashlib.sha256(b'{"min_range_weeks":8,"reclaim_closes":1}').hexdigest()
+    assert trials() == {(initial, first.attempt_id)}
+
+    contents = family_file.read_text(encoding="utf-8").replace(
+        "min_range_weeks: 8", "min_range_weeks: 10", 1
+    )
+    family_file.write_text(contents, encoding="utf-8")
+    second = evaluate()
+    assert second.status == "ok"
+    changed = hashlib.sha256(b'{"min_range_weeks":10,"reclaim_closes":1}').hexdigest()
+    assert trials() == {(initial, first.attempt_id), (changed, second.attempt_id)}
+
+    family_file.write_text(
+        re.sub(r"(?m)^question: .*$", 'question: "Edited question"', contents), encoding="utf-8"
+    )
+    assert evaluate().status == "ok"
+    assert trials() == {(initial, first.attempt_id), (changed, second.attempt_id)}
 
 
 def test_execute_failures(
@@ -115,9 +150,17 @@ def test_execute_failures(
         assert result.error is not None and result.error.startswith(message)
         with registry._connection() as conn:
             assert conn.execute(
-                "SELECT status, error, finished_at, snapshot_id FROM runs WHERE attempt_id = ?",
+                "SELECT status, error, finished_at, snapshot_id, run_key "
+                "FROM runs WHERE attempt_id = ?",
                 [result.attempt_id],
-            ).fetchone() == ("error", result.error, NOW, "S1" if snapshot_id is None else "")
+            ).fetchone() == (
+                "error",
+                result.error,
+                NOW,
+                "S1" if snapshot_id is None else "",
+                result.run_key,
+            )
+            assert bool(result.run_key) == (snapshot_id is None)
             assert conn.execute("SELECT * FROM metrics").fetchall() == []
             assert conn.execute("SELECT * FROM trials WHERE variant_id = 'v2'").fetchall() == []
 
@@ -139,10 +182,23 @@ def test_interrupt_is_recorded(registry: Registry, evaluate: Callable[..., Attem
         ]
 
 
+def test_run_key_stays_empty_during_setup(
+    registry: Registry, evaluate: Callable[..., Attempt], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def check_pending(*args, **kwargs):
+        with registry._connection() as conn:
+            assert conn.execute("SELECT status, run_key FROM runs").fetchall() == [("running", "")]
+        return config_hash(*args, **kwargs)
+
+    monkeypatch.setattr(runs, "config_hash", check_pending)
+    assert evaluate().status == "ok"
+
+
 def test_verdicts_require_clean_matching_success(
     registry: Registry, run_repo: Path, evaluate: Callable[..., Attempt]
 ) -> None:
     clean = evaluate()
+    subprocess.run(["git", "config", "status.showUntrackedFiles", "no"], cwd=run_repo, check=True)
     (run_repo / "untracked").touch()
     dirty = evaluate()
     error = evaluate(runner=boom)
@@ -206,6 +262,24 @@ def test_preconditions_write_no_attempt(
         evaluate()
     with registry._connection() as conn:
         assert conn.execute("SELECT * FROM runs").fetchall() == []
+
+
+@pytest.mark.parametrize(
+    "overrides", [{"end": date(2022, 1, 1)}, {"start": "2013-01-01"}, {"end": "2021-12-31"}]
+)
+def test_dev_date_preconditions(
+    registry: Registry,
+    run_repo: Path,
+    evaluate: Callable[..., Attempt],
+    overrides: dict[str, object],
+) -> None:
+    settings = run_repo / "config/settings.yaml"
+    settings.write_bytes(settings.read_bytes().replace(b"start: 2022-01-01", b"start: 2023-01-01"))
+    with pytest.raises(ValueError):
+        evaluate(**overrides)
+    with registry._connection() as conn:
+        assert conn.execute("SELECT * FROM runs").fetchall() == []
+    assert evaluate(end=date(2021, 12, 31)).status == "ok"
 
 
 def test_run_key() -> None:
@@ -328,6 +402,65 @@ def test_replay_compares_metric_keys_values_and_intervals(
             Metric("X", "extra", 0.0),
         ]
     ).identical
+
+
+def test_replay_compares_stored_metrics(
+    registry: Registry,
+    run_repo: Path,
+    evaluate: Callable[..., Attempt],
+    count_runner: Runner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = evaluate()
+
+    def replay_attempt(*args, **kwargs) -> Attempt:
+        result = execute(*args, **kwargs)
+        with registry._connection() as conn:
+            conn.execute(
+                "UPDATE metrics SET value = 10 WHERE attempt_id = ? AND metric = 'n_bars'",
+                [result.attempt_id],
+            )
+        return result
+
+    monkeypatch.setattr(runs, "execute", replay_attempt)
+    result = replay(
+        registry,
+        run_repo,
+        run_repo / "data",
+        first.attempt_id,
+        initiator="owner",
+        now=now,
+        runner=count_runner,
+    )
+    assert result.identical is False
+    assert result.differences == ["BTC.spot.test/n_bars value: 1.0 -> 10.0"]
+
+
+@pytest.mark.parametrize(
+    "column, invalid", [("mode", "Confirm"), ("status", "OK"), ("initiator", "bob")]
+)
+def test_run_schema_rejects_invalid_values(
+    registry: Registry, evaluate: Callable[..., Attempt], column: str, invalid: str
+) -> None:
+    first = evaluate()
+    with registry._connection() as conn, pytest.raises(duckdb.ConstraintException):
+        conn.execute(
+            f"INSERT INTO runs SELECT * REPLACE ('invalid-attempt' AS attempt_id, ? AS {column}) "
+            "FROM runs WHERE attempt_id = ?",
+            [invalid, first.attempt_id],
+        )
+
+
+@pytest.mark.parametrize("stage, verdict", [("Confirm", "supported"), ("dev", "maybe")])
+def test_verdict_schema_rejects_invalid_values(
+    registry: Registry, stage: str, verdict: str
+) -> None:
+    with registry._connection() as conn, pytest.raises(duckdb.ConstraintException):
+        conn.execute(
+            "INSERT INTO verdicts (family_id, variant_id, stage, verdict, attempt_id) "
+            "VALUES ('F0003', 'v1', ?, ?, 'attempt')",
+            [stage, verdict],
+        )
 
 
 def test_replay_refusals(

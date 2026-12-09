@@ -25,7 +25,7 @@ _SCHEMA = """
         family_id VARCHAR NOT NULL,
         family_sha256 VARCHAR NOT NULL,
         variant_id VARCHAR NOT NULL,
-        mode VARCHAR NOT NULL,
+        mode VARCHAR NOT NULL CHECK (mode IN ('dev', 'confirm', 'live')),
         start DATE NOT NULL,
         "end" DATE NOT NULL,
         git_commit VARCHAR NOT NULL,
@@ -33,8 +33,8 @@ _SCHEMA = """
         snapshot_id VARCHAR NOT NULL,
         config_hash VARCHAR NOT NULL,
         seed BIGINT NOT NULL,
-        initiator VARCHAR NOT NULL,
-        status VARCHAR NOT NULL,
+        initiator VARCHAR NOT NULL CHECK (initiator IN ('owner', 'codex', 'ai')),
+        status VARCHAR NOT NULL CHECK (status IN ('running', 'ok', 'error')),
         error VARCHAR,
         replay_of VARCHAR,
         started_at TIMESTAMPTZ NOT NULL,
@@ -43,8 +43,9 @@ _SCHEMA = """
     CREATE TABLE IF NOT EXISTS trials (
         family_id VARCHAR,
         variant_id VARCHAR,
+        params_sha256 VARCHAR,
         first_attempt_id VARCHAR NOT NULL,
-        PRIMARY KEY (family_id, variant_id)
+        PRIMARY KEY (family_id, variant_id, params_sha256)
     );
     CREATE TABLE IF NOT EXISTS metrics (
         attempt_id VARCHAR,
@@ -67,8 +68,10 @@ _SCHEMA = """
     CREATE TABLE IF NOT EXISTS verdicts (
         family_id VARCHAR NOT NULL,
         variant_id VARCHAR NOT NULL,
-        stage VARCHAR NOT NULL,
-        verdict VARCHAR NOT NULL,
+        stage VARCHAR NOT NULL CHECK (stage IN ('dev', 'confirm', 'forward')),
+        verdict VARCHAR NOT NULL CHECK (verdict IN (
+            'supported', 'not_supported', 'insufficient_evidence'
+        )),
         q_value DOUBLE,
         effect DOUBLE,
         ci_low DOUBLE,
