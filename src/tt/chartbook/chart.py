@@ -147,9 +147,23 @@ def anchor_from_box(
     return Anchor(anchor_id, kind, label, time_1, price_1, time_2, price_2)
 
 
-def parse_targets(text: str) -> tuple[Target, ...]:
-    """Parse a comma-separated list of positive, finite prices."""
-    prices = [float(value) for value in text.split(",")]
-    if any(not isfinite(price) or price <= 0 for price in prices):
-        raise ValueError("Target prices must be positive and finite")
-    return tuple(Target(price=price) for price in prices)
+def parse_targets(text: str, anchor_ids: Sequence[str] = ()) -> tuple[Target, ...]:
+    """Parse comma-separated targets: positive prices or ids of the scenario's drawings."""
+    tokens = [token.strip() for token in text.split(",")]
+    if not any(tokens):
+        raise ValueError(
+            "Enter at least one target: a price such as 20000, or a drawing id such as L1"
+        )
+    targets = []
+    for token in tokens:
+        if token in anchor_ids:
+            targets.append(Target(anchor_id=token))
+            continue
+        try:
+            price = float(token)
+        except ValueError:
+            raise ValueError(f"Target {token!r} is not a price or a drawing id") from None
+        if not isfinite(price) or price <= 0:
+            raise ValueError(f"Target {token!r} must be a positive price")
+        targets.append(Target(price=price))
+    return tuple(targets)

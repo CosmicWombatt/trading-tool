@@ -184,7 +184,7 @@ def test_box_drawings_and_alternate_branch(
     assert not page.exception
 
     page.selectbox(key="primary_ref").set_value("Z1")
-    page.text_input(key="primary_targets").set_value("120")
+    page.text_input(key="primary_targets").set_value("L1, 120")
     page.checkbox(key="add_alternate").check()
     page.selectbox(key="alternate_field").set_value("high")
     page.selectbox(key="alternate_op").set_value("above")
@@ -200,8 +200,23 @@ def test_box_drawings_and_alternate_branch(
         ("L1", 550),
     ]
     assert saved.branches[0].invalidation.anchor_id == "Z1"
+    assert saved.branches[0].targets == (Target(anchor_id="L1"), Target(price=120))
     assert saved.branches[1].invalidation == Invalidation("high", "above", "1w", anchor_id="L1")
     assert saved.branches[1].targets == (Target(price=125), Target(price=130))
+
+
+def test_save_with_empty_targets_says_what_is_missing(repo: Path, store: ScenarioStore) -> None:
+    page = AppTest.from_file(str(APP)).run()
+    page.text_area(key="thesis").set_value("test")
+    page.number_input(key="primary_price").set_value(90.0)
+    page.button(key="FormSubmitter:scenario-Save scenario").click().run()
+
+    assert not page.exception
+    assert [message.value for message in page.error] == [
+        "Primary branch: Enter at least one target: a price such as 20000, "
+        "or a drawing id such as L1"
+    ]
+    assert store.list() == []
 
 
 def test_holdout_rejected(repo: Path, store: ScenarioStore) -> None:

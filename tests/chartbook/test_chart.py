@@ -186,7 +186,21 @@ def test_parse_targets() -> None:
     assert parse_targets("50000, 52000.5") == (Target(price=50000.0), Target(price=52000.5))
 
 
-@pytest.mark.parametrize("text", ["", "abc", "-5", "0", "50000,", "nan", "inf"])
-def test_invalid_targets(text: str) -> None:
-    with pytest.raises(ValueError):
+def test_parse_targets_with_drawings() -> None:
+    assert parse_targets("L1, 50000 ,Z2", anchor_ids=("Z2", "L1")) == (
+        Target(anchor_id="L1"),
+        Target(price=50000.0),
+        Target(anchor_id="Z2"),
+    )
+
+
+@pytest.mark.parametrize("text", ["", "   ", " , "])
+def test_empty_targets_say_so(text: str) -> None:
+    with pytest.raises(ValueError, match="Enter at least one target"):
         parse_targets(text)
+
+
+@pytest.mark.parametrize("text", ["abc", "L3", "-5", "0", "50000,", "nan", "inf"])
+def test_invalid_targets(text: str) -> None:
+    with pytest.raises(ValueError, match="Target"):
+        parse_targets(text, anchor_ids=("L1",))

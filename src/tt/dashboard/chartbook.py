@@ -104,15 +104,15 @@ class _BranchForm:
     invalidation: Invalidation
     targets: str
     expiry: date
+    anchor_ids: tuple[str, ...]
 
     def build(self, *, primary: bool) -> Branch:
-        return Branch(
-            self.label,
-            primary,
-            self.invalidation,
-            parse_targets(self.targets),
-            end_of_day_utc(self.expiry),
-        )
+        try:
+            targets = parse_targets(self.targets, self.anchor_ids)
+        except ValueError as error:
+            kind = "Primary" if primary else "Alternate"
+            raise ValueError(f"{kind} branch: {error}") from None
+        return Branch(self.label, primary, self.invalidation, targets, end_of_day_utc(self.expiry))
 
 
 def _branch_fields(
@@ -127,7 +127,9 @@ def _branch_fields(
     price = st.number_input(
         "Invalidation price", value=default_price, key=f"{prefix}_price", format="%.8g"
     )
-    targets = st.text_input("Targets (comma-separated prices)", key=f"{prefix}_targets")
+    targets = st.text_input(
+        "Targets (prices or drawing ids, comma-separated, e.g. 20000, L1)", key=f"{prefix}_targets"
+    )
     expiry_date = st.date_input(
         "Expiry (UTC)", expiry, min_value=date.min, max_value=date.max, key=f"{prefix}_expiry"
     )
@@ -136,7 +138,8 @@ def _branch_fields(
         if ref == "price"
         else Invalidation(field, op, timeframe, anchor_id=ref)
     )
-    return _BranchForm(label, invalidation, targets, expiry_date)
+    anchor_ids = tuple(ref for ref in refs if ref != "price")
+    return _BranchForm(label, invalidation, targets, expiry_date, anchor_ids)
 
 
 def _scenario_form(
