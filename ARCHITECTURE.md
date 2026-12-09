@@ -341,7 +341,7 @@ Long/flat, weights in [0, 1]. A decision happens at the signal's `available_at`.
 | --- | --- |
 | `families` | id, yaml, sha256, locked_at, confirmed_at, supersedes |
 | `runs` | attempt_id (ULID), run_key, family_id, family_sha256, variant_id, mode, start, end, git_commit, git_dirty, snapshot_id, config_hash, seed, initiator (`owner`/`codex`/`ai`), status (`running`/`ok`/`error`), error, replay_of, started_at, finished_at |
-| `trials` | family_id, variant_id, first_attempt_id (each distinct variant evaluated counts once) |
+| `trials` | family_id, variant_id, params_sha256, first_attempt_id (each distinct variant evaluated counts once) |
 | `metrics` | attempt_id, series, metric, value, ci_low, ci_high |
 | `trades` | attempt_id, decision_at, fill_series, fill_bar_end, price_type, cost_bps, first_return |
 | `verdicts` | family_id, variant_id, stage (`dev`/`confirm`/`forward`), verdict, q_value, effect, ci_low, ci_high, n_independent, attempt_id |
@@ -349,11 +349,11 @@ Long/flat, weights in [0, 1]. A decision happens at the signal's `available_at`.
 | `scenarios`, `scenario_branches`, `anchors`, `scenario_resolutions` | §5.2 |
 | `holdout_events` | family_id (unique), grant_id, opened_at, attempt_ids |
 
-`run_key = sha256(canonical JSON of {family_id, family_sha256, variant_id, mode, start, end, git_commit, snapshot_id, config_hash, seed})`. `config_hash` is the SHA-256 of `config/settings.yaml` and `config/instruments.yaml`; `seed` comes from `settings.yaml`. Every attempt is a row, written as `running` before the work starts and updated to `ok` or `error`, so a crash leaves a visible row; failures and repeats with the same `run_key` are all kept. A trial is counted at a variant's first `ok` attempt in any mode. Runs from a dirty working tree are recorded but cannot produce a verdict; a verdict also needs an `ok` attempt whose mode matches its stage.
+`run_key = sha256(canonical JSON of {family_id, family_sha256, variant_id, mode, start, end, git_commit, snapshot_id, config_hash, seed})`. `config_hash` is the SHA-256 of `config/settings.yaml` and `config/instruments.yaml`; `seed` comes from `settings.yaml`. Every attempt is a row, written as `running` before the work starts and updated to `ok` or `error`, so a crash leaves a visible row; failures and repeats with the same `run_key` are all kept. A trial is counted at the first `ok` attempt, in any mode, of each distinct (family, variant, parameters): changing an unlocked variant's parameters and running it again is a new trial, so tuning before the lock is counted (Claude, 2026-12-09; may be revisited in 2.4). Dev runs must end before `holdout.start`. Runs from a dirty working tree are recorded but cannot produce a verdict; a verdict also needs an `ok` attempt whose mode matches its stage.
 
 `tt run replay <attempt_id>` re-executes a dev run in dev mode as a new attempt (`replay_of` set), refuses if the family file no longer matches the run's hash, and reports whether every metric is identical (exit code 1 if not). Confirm runs are not replayed: their recorded metrics are the final record (Claude, 2026-12-09; may be revisited in 2.4).
 
-Registry reads take a mode. Dev reads never return confirm-mode runs, their metrics or trades, or confirm-stage verdicts. Live reads return them only for families whose confirmation is complete (owner, 2026-12-09).
+Registry reads take a mode. Dev reads return only dev runs (with their metrics, trades and trials) and dev-stage verdicts. Live reads add live runs, and confirm runs and confirm-stage verdicts only for families whose confirmation is complete (owner, 2026-12-09).
 
 ## 8. Outputs (Phases 3–5)
 
