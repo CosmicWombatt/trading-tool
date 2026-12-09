@@ -608,6 +608,11 @@ def _load_settings(path: Path) -> Settings:
     return Settings(start, end, stale_after_hours)
 
 
+def load_settings(root: Path) -> Settings:
+    """Load settings under the given repository root."""
+    return _load_settings(root / "config/settings.yaml")
+
+
 def load_config(root: Path) -> Config:
     """Load the configuration under the given repository root."""
     directory = root / "config"

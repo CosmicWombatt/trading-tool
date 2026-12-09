@@ -9,12 +9,11 @@ from tt.store.curate import OBSERVATIONS_SCHEMA
 from tt.store.raw import RawStore
 
 
-@pytest.mark.parametrize("mode", ["dev", "confirm"])
-def test_phase_two_modes_are_unimplemented(mode: str, tmp_path: Path) -> None:
+def test_confirm_mode_is_unimplemented(tmp_path: Path) -> None:
     from tt.access import DataAccess
 
-    with pytest.raises(NotImplementedError, match="dev and confirm modes arrive in Phase 2"):
-        DataAccess(mode, tmp_path)
+    with pytest.raises(NotImplementedError, match=r"confirm mode arrives in Phase 2\.1 task 4"):
+        DataAccess("confirm", tmp_path / "data")
 
 
 def test_unknown_mode(tmp_path: Path) -> None:
@@ -118,12 +117,11 @@ def test_live_access_rejects_snapshot_symlink(tmp_path: Path) -> None:
         DataAccess("live", tmp_path, snapshot_id="linked")
 
 
-@pytest.mark.parametrize("snapshot_id", ["x", "../x"])
-def test_explicit_snapshot_does_not_enable_dev_mode(tmp_path: Path, snapshot_id: str) -> None:
+def test_dev_access_rejects_invalid_snapshot_id(tmp_path: Path) -> None:
     from tt.access import DataAccess
 
-    with pytest.raises(NotImplementedError, match="dev and confirm modes arrive in Phase 2"):
-        DataAccess("dev", tmp_path, snapshot_id=snapshot_id)
+    with pytest.raises(ValueError, match="snapshot id"):
+        DataAccess("dev", tmp_path / "data", snapshot_id="../x")
 
 
 def test_live_observations_on_pre_observation_snapshot(tmp_path: Path) -> None:
