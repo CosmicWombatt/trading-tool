@@ -89,7 +89,8 @@ def confirm_family(family_id: str) -> None:
     registry = Registry(data_root / "tt.duckdb")
     family = None
     try:
-        if not confirmation.confirmation_pending(registry, family_id):
+        pending = confirmation.confirmation_pending(registry, family_id)
+        if not pending:
             family = confirmation.preflight(registry, root, family_id)
     except confirmation.ConfirmError as error:
         typer.echo(str(error), err=True)
@@ -116,24 +117,36 @@ def confirm_family(family_id: str) -> None:
 
     try:
         result = confirmation.confirm(registry, root, data_root, family_id, typed, now=now)
-    except (confirmation.ConfirmError, FamilyError) as error:
-        typer.echo(str(error), err=True)
+    except BaseException as error:
+        recovery = confirmation.recovery_message(family_id)
+        if recovery in getattr(error, "__notes__", ()):
+            pending = True
+        else:
+            try:
+                pending = confirmation.confirmation_pending(registry, family_id)
+            except Exception:
+                # Preserve the original failure if the registry is still unavailable.
+                pass
+        if pending:
+            typer.echo(recovery, err=True)
+        if not isinstance(error, Exception):
+            raise
+        typer.echo(redact_error(str(error)), err=True)
         raise typer.Exit(1) from error
 
-    if result.finished_only:
-        typer.echo(f"Confirmation for {family_id} is final.")
-        return
-
-    assert family is not None
-    for variant, attempt in zip(family.variants, result.attempts, strict=True):
-        typer.echo(f"{variant.id} {attempt.status}")
+    for attempt in result.attempts:
+        typer.echo(f"{attempt.variant_id} {attempt.status}")
         if attempt.error is not None:
             typer.echo(f"  {redact_error(attempt.error)}")
         for metric in attempt.metrics:
             typer.echo(f"  {metric.series} {metric.metric} {metric.value}")
 
-    if any(attempt.status != "ok" for attempt in result.attempts):
+    for variant_id in result.not_run:
+        typer.echo(f"{variant_id} not run (confirmation was interrupted)")
+    incomplete = bool(result.not_run) or any(attempt.status != "ok" for attempt in result.attempts)
+    if result.finished_only or incomplete:
         typer.echo(f"Confirmation for {family_id} is final.")
+    if incomplete:
         raise typer.Exit(1)
 
 

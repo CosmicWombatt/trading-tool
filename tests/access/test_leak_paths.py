@@ -15,7 +15,7 @@ from tt.access import DataAccess, HoldoutError, access_for
 from tt.chartbook.replay import replay_window
 from tt.registry import Registry
 from tt.registry import confirm as confirmation
-from tt.registry.confirm import ConfirmGrant, open_holdout
+from tt.registry.confirm import ConfirmGrant, _open_holdout
 from tt.registry.reads import RegistryReader
 from tt.registry.runs import Attempt, Metric, Runner, replay, write_verdict
 
@@ -30,7 +30,7 @@ def now() -> datetime:
 
 @pytest.fixture
 def grant(registry: Registry, run_repo: Path, ready: list[Attempt]) -> ConfirmGrant:
-    return open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
+    return _open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
 
 
 def test_forward_labels_cannot_cross_into_holdout(
@@ -168,15 +168,15 @@ def test_notebook_project_api_cannot_reach_holdout(
         )
 
 
-def test_mcp_caller_cannot_use_confirm(
-    registry: Registry, run_repo: Path, holdout_data_root: Path, grant: ConfirmGrant
-) -> None:
+def test_mcp_caller_cannot_use_confirm(holdout_data_root: Path, grant: ConfirmGrant) -> None:
     with pytest.raises(PermissionError):
         access_for("ai", "confirm", holdout_data_root, grant=grant)
-    with pytest.raises(PermissionError):
-        open_holdout(registry, run_repo, "F0003", "F0003", initiator="ai", now=now)
     dev = access_for("ai", "dev", holdout_data_root)
+    latest = dev.bars()["available_at"].max()
+    assert isinstance(latest, datetime) and latest < H0
     with pytest.raises(HoldoutError):
         dev.outcome_bars(
             SERIES_ID, "1d", datetime(2021, 12, 30, tzinfo=UTC), H0 + timedelta(seconds=1)
         )
+    assert "initiator" not in signature(confirmation.confirm).parameters
+    assert not hasattr(confirmation, "open_holdout")

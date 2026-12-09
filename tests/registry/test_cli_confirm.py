@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -6,8 +6,9 @@ from typer.testing import CliRunner
 
 from tt import cli
 from tt.registry import Registry
-from tt.registry.confirm import open_holdout
-from tt.registry.runs import RUNNERS, Attempt, Metric, Runner
+from tt.registry import confirm as confirmation
+from tt.registry.confirm import _open_holdout
+from tt.registry.runs import RUNNERS, Attempt, Metric, Runner, execute
 
 ARGS = ["confirm", "F0003"]
 NOW = datetime(2026, 12, 10, tzinfo=UTC)
@@ -69,12 +70,66 @@ def test_cli_variant_error_is_final(
 def test_cli_finishes_an_interrupted_confirmation(
     registry: Registry, run_repo: Path, ready: list[Attempt], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=cli.now)
+    _open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=cli.now)
     monkeypatch.delitem(RUNNERS, "event")
     result = CliRunner().invoke(cli.app, ARGS, input="F0003\n")
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     assert "Type F0003 to confirm" in result.output
+    for variant_id in ("v1", "v2"):
+        assert f"{variant_id} not run (confirmation was interrupted)" in result.output
     assert "final" in result.output.lower()
     with registry._connection() as conn:
         assert conn.execute("SELECT confirmed_at FROM families").fetchone() == (NOW,)
         assert conn.execute("SELECT count(*) FROM runs WHERE mode = 'confirm'").fetchone() == (0,)
+
+
+def test_cli_recovers_saved_metrics_and_missing_variants(
+    registry: Registry, run_repo: Path, ready: list[Attempt], family_file: Path
+) -> None:
+    grant = _open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=cli.now)
+    first = execute(
+        registry,
+        run_repo,
+        run_repo / "data",
+        "F0003",
+        "v1",
+        "confirm",
+        date(2022, 1, 1),
+        date(2025, 12, 31),
+        initiator="owner",
+        now=cli.now,
+        grant=grant,
+    )
+    assert first.status == "ok"
+    family_file.unlink()
+    result = CliRunner().invoke(cli.app, ARGS, input="F0003\n")
+    assert result.exit_code == 1, result.output
+    assert "v1 ok" in result.output
+    assert "BTC.spot.test n_bars 5.0" in result.output
+    assert "v2 not run (confirmation was interrupted)" in result.output
+    assert "final" in result.output.lower()
+    with registry._connection() as conn:
+        assert conn.execute("SELECT attempt_id FROM runs WHERE mode = 'confirm'").fetchall() == [
+            (first.attempt_id,)
+        ]
+
+
+@pytest.mark.parametrize("opened", [True, False])
+def test_cli_warns_when_an_exception_escapes_after_opening(
+    registry: Registry,
+    run_repo: Path,
+    ready: list[Attempt],
+    monkeypatch: pytest.MonkeyPatch,
+    opened: bool,
+) -> None:
+    def fail(*args, **kwargs):
+        if opened:
+            _open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=cli.now)
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(confirmation, "confirm", fail)
+    result = CliRunner().invoke(cli.app, ARGS, input="F0003\n")
+    assert result.exit_code == 1
+    assert "database unavailable" in result.output
+    assert ("holdout is used" in result.output.lower()) is opened
+    assert ("run tt confirm F0003 again to finalise" in result.output) is opened

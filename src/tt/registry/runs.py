@@ -8,7 +8,7 @@ import math
 import secrets
 import subprocess
 from collections.abc import Callable
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -66,6 +66,7 @@ class Attempt:
     status: str
     error: str | None
     metrics: list[Metric]
+    variant_id: str
 
 
 @dataclass(frozen=True)
@@ -288,8 +289,8 @@ def execute(
             )
         if not isinstance(error, Exception):
             raise
-        return Attempt(attempt_id, key, "error", message, [])
-    return Attempt(attempt_id, key, "ok", None, metrics)
+        return Attempt(attempt_id, key, "error", message, [], variant_id)
+    return Attempt(attempt_id, key, "ok", None, metrics, variant_id)
 
 
 def write_verdict(
@@ -381,6 +382,77 @@ def _stored_metrics(conn: DuckDBPyConnection, attempt_id: str) -> list[Metric]:
             [attempt_id],
         ).fetchall()
     ]
+
+
+def _stored_confirm_attempts(
+    conn: DuckDBPyConnection, family_id: str, *, variant_id: str | None = None
+) -> list[Attempt]:
+    rows = conn.execute(
+        """
+        SELECT attempt_id, run_key, status, error, variant_id
+        FROM runs WHERE family_id = ? AND mode = 'confirm' AND (? IS NULL OR variant_id = ?)
+        ORDER BY started_at, attempt_id
+        """,
+        [family_id, variant_id, variant_id],
+    ).fetchall()
+    return [
+        Attempt(attempt_id, key, status, error, _stored_metrics(conn, attempt_id), variant)
+        for attempt_id, key, status, error, variant in rows
+    ]
+
+
+def _record_confirm_error(
+    registry: Registry,
+    grant: ConfirmGrant,
+    variant_id: str,
+    start: date,
+    end: date,
+    *,
+    seed: int,
+    error: BaseException,
+    now: Callable[[], datetime],
+) -> Attempt:
+    """Keep an attempt already recorded by execute, or record a failure during setup."""
+    message = f"{type(error).__name__}: {error}"
+    with registry._connection() as conn:
+        existing = _stored_confirm_attempts(conn, grant.family_id, variant_id=variant_id)
+        if existing:
+            attempt = existing[0]
+            if attempt.status == "running":
+                conn.execute(
+                    "UPDATE runs SET status = 'error', error = ?, finished_at = ? "
+                    "WHERE attempt_id = ?",
+                    [message, now(), attempt.attempt_id],
+                )
+                return replace(attempt, status="error", error=message)
+            return attempt
+
+        recorded_at = now()
+        attempt_id = new_attempt_id(recorded_at)
+        conn.execute(
+            """
+            INSERT INTO runs (
+                attempt_id, run_key, family_id, family_sha256, variant_id, mode, start, "end",
+                git_commit, git_dirty, snapshot_id, config_hash, seed, initiator, status,
+                error, started_at, finished_at
+            ) VALUES (
+                ?, '', ?, ?, ?, 'confirm', ?, ?, '', TRUE, '', '', ?, 'owner', 'error', ?, ?, ?
+            )
+            """,
+            [
+                attempt_id,
+                grant.family_id,
+                grant.family_sha256,
+                variant_id,
+                start,
+                end,
+                seed,
+                message,
+                recorded_at,
+                recorded_at,
+            ],
+        )
+    return Attempt(attempt_id, "", "error", message, [], variant_id)
 
 
 def replay(

@@ -7,7 +7,7 @@ import pytest
 from registry.conftest import commit_config
 
 from tt.registry import Registry
-from tt.registry.confirm import ConfirmError, ConfirmGrant, open_holdout
+from tt.registry.confirm import ConfirmError, ConfirmGrant, _open_holdout
 from tt.registry.families import FamilyLockError, family_sha256, lock_family
 from tt.registry.runs import Attempt, Metric, Runner, execute
 
@@ -30,13 +30,13 @@ def add_family(family_file: Path, family_id: str, supersedes: str | None = None)
 def test_open_holdout_once(
     registry: Registry, run_repo: Path, family_file: Path, ready: list[Attempt]
 ) -> None:
-    grant = open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
+    grant = _open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
     assert isinstance(grant, ConfirmGrant)
     assert grant.family_id == "F0003"
     assert grant.family_sha256 == family_sha256(family_file)
     assert len(grant.grant_id) == 26
     with pytest.raises(ConfirmError, match="forward"):
-        open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
+        _open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
     with registry._connection() as conn:
         assert conn.execute(
             "SELECT family_id, grant_id, opened_at, attempt_ids FROM holdout_events"
@@ -48,16 +48,16 @@ def test_refused_grants_write_no_event(
 ) -> None:
     for initiator in ("ai", "codex"):
         with pytest.raises(PermissionError):
-            open_holdout(registry, run_repo, "F0003", "F0003", initiator=initiator, now=now)
+            _open_holdout(registry, run_repo, "F0003", "F0003", initiator=initiator, now=now)
     with pytest.raises(ConfirmError, match="typed"):
-        open_holdout(registry, run_repo, "F0003", "f0003", initiator="owner", now=now)
+        _open_holdout(registry, run_repo, "F0003", "f0003", initiator="owner", now=now)
     with pytest.raises(ConfirmError, match="not locked"):
-        open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
+        _open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
 
     lock_family(registry, run_repo, "F0003", NOW)
     family_file.write_bytes(family_file.read_bytes() + b"\n# edited\n")
     with pytest.raises((FamilyLockError, ConfirmError)):
-        open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
+        _open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
     with registry._connection() as conn:
         assert conn.execute("SELECT * FROM holdout_events").fetchall() == []
 
@@ -76,9 +76,9 @@ def test_linked_families_share_one_opening(
     for family_id in (first, second):
         ready_family(family_id)
 
-    open_holdout(registry, run_repo, first, first, initiator="owner", now=now)
+    _open_holdout(registry, run_repo, first, first, initiator="owner", now=now)
     with pytest.raises(ConfirmError, match="forward"):
-        open_holdout(registry, run_repo, second, second, initiator="owner", now=now)
+        _open_holdout(registry, run_repo, second, second, initiator="owner", now=now)
     with registry._connection() as conn:
         assert conn.execute("SELECT family_id FROM holdout_events").fetchall() == [(first,)]
 
@@ -100,9 +100,9 @@ def test_family_links_are_transitive(
     for family_id in ("F0003", "F0005"):
         ready_family(family_id)
 
-    open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
+    _open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
     with pytest.raises(ConfirmError, match="forward"):
-        open_holdout(registry, run_repo, "F0005", "F0005", initiator="owner", now=now)
+        _open_holdout(registry, run_repo, "F0005", "F0005", initiator="owner", now=now)
 
 
 def test_execute_confirm(
@@ -116,8 +116,8 @@ def test_execute_confirm(
     commit_config(run_repo)
     for family_id in ("F0003", "F0004"):
         ready_family(family_id)
-    grant = open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
-    other = open_holdout(registry, run_repo, "F0004", "F0004", initiator="owner", now=now)
+    grant = _open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
+    other = _open_holdout(registry, run_repo, "F0004", "F0004", initiator="owner", now=now)
     with registry._connection() as conn:
         before = conn.execute("SELECT * FROM runs ORDER BY attempt_id").fetchall()
 
@@ -173,7 +173,7 @@ def test_execute_confirm(
 def confirm_attempt(
     registry: Registry, run_repo: Path, ready: list[Attempt]
 ) -> Callable[..., Attempt]:
-    grant = open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
+    grant = _open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
 
     def run(
         *,

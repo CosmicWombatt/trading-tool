@@ -15,10 +15,12 @@ from secrets import token_hex
 from duckdb import DuckDBPyConnection
 
 from tt.access import load_holdout_settings
+from tt.config import load_settings
 from tt.registry import Registry
 from tt.registry.families import (
     Family,
     FamilyError,
+    _parse_family,
     check_family,
     family_path,
     family_sha256,
@@ -28,6 +30,8 @@ from tt.registry.runs import (
     Attempt,
     NoEngineError,
     Runner,
+    _record_confirm_error,
+    _stored_confirm_attempts,
     execute,
     git_state,
     new_attempt_id,
@@ -48,6 +52,7 @@ class ConfirmResult:
     family_id: str
     attempts: list[Attempt]
     finished_only: bool
+    not_run: list[str]
 
 
 class ConfirmError(ValueError):
@@ -87,6 +92,10 @@ def confirmation_pending(registry: Registry, family_id: str) -> bool:
     with registry._connection() as conn:
         confirmed, opened = _confirmation_state(conn, family_id)
     return opened and not confirmed
+
+
+def recovery_message(family_id: str) -> str:
+    return f"The holdout is used. Please run tt confirm {family_id} again to finalise."
 
 
 def _require_unused(conn: DuckDBPyConnection, repo_root: Path, family_id: str) -> None:
@@ -159,7 +168,7 @@ def preflight(registry: Registry, repo_root: Path, family_id: str) -> Family:
     return family
 
 
-def open_holdout(
+def _open_holdout(
     registry: Registry,
     repo_root: Path,
     family_id: str,
@@ -214,6 +223,24 @@ def _confirmation_lock(repo_root: Path) -> Iterator[None]:
         os.close(fd)
 
 
+def _locked_variant_ids(conn: DuckDBPyConnection, family_id: str) -> list[str]:
+    row = conn.execute("SELECT yaml FROM families WHERE family_id = ?", [family_id]).fetchone()
+    if row is None:
+        raise ConfirmError(f"Family {family_id} is not locked")
+    # Recovery uses the locked YAML even if the working copy has moved or changed.
+    family = _parse_family(Path(f"{family_id}-locked.yaml"), row[0])
+    return [variant.id for variant in family.variants]
+
+
+def _append_attempt(registry: Registry, grant: ConfirmGrant, attempt: Attempt) -> None:
+    with registry._connection() as conn:
+        conn.execute(
+            "UPDATE holdout_events SET attempt_ids = list_append(attempt_ids, ?) "
+            "WHERE grant_id = ? AND NOT list_contains(attempt_ids, ?)",
+            [attempt.attempt_id, grant.grant_id, attempt.attempt_id],
+        )
+
+
 def confirm(
     registry: Registry,
     repo_root: Path,
@@ -232,38 +259,61 @@ def confirm(
         if typed != family_id:
             raise ConfirmError(f"The typed confirmation must exactly match {family_id}")
 
-        attempts = []
-        if not opened:
-            holdout = load_holdout_settings()
-            grant = open_holdout(registry, repo_root, family_id, typed, initiator="owner", now=now)
-            family, _, _ = check_family(registry, repo_root, family_id)
-            for variant in family.variants:
-                attempt = execute(
-                    registry,
-                    repo_root,
-                    data_root,
-                    family_id,
-                    variant.id,
-                    "confirm",
-                    holdout.holdout_start,
-                    holdout.holdout_end,
-                    initiator="owner",
-                    now=now,
-                    runner=runner,
-                    grant=grant,
+        grant = None
+        try:
+            holdout = load_holdout_settings() if not opened else None
+            if holdout is not None:
+                grant = _open_holdout(
+                    registry, repo_root, family_id, typed, initiator="owner", now=now
                 )
-                with registry._connection() as conn:
-                    conn.execute(
-                        "UPDATE holdout_events SET attempt_ids = list_append(attempt_ids, ?) "
-                        "WHERE grant_id = ?",
-                        [attempt.attempt_id, grant.grant_id],
-                    )
-                attempts.append(attempt)
 
-        finished_at = now()
-        with registry._connection() as conn:
-            conn.execute(
-                "UPDATE families SET confirmed_at = ? WHERE family_id = ?",
-                [finished_at, family_id],
-            )
-        return ConfirmResult(family_id, attempts, finished_only=opened)
+            with registry._connection() as conn:
+                variants = _locked_variant_ids(conn, family_id)
+                attempts = _stored_confirm_attempts(conn, family_id) if opened else []
+
+            if holdout is not None:
+                assert grant is not None
+                seed = load_settings(repo_root).seed
+                start, end = holdout.holdout_start, holdout.holdout_end
+                for variant_id in variants:
+                    try:
+                        attempt = execute(
+                            registry,
+                            repo_root,
+                            data_root,
+                            family_id,
+                            variant_id,
+                            "confirm",
+                            start,
+                            end,
+                            initiator="owner",
+                            now=now,
+                            runner=runner,
+                            grant=grant,
+                        )
+                    except BaseException as error:
+                        attempt = _record_confirm_error(
+                            registry, grant, variant_id, start, end, seed=seed, error=error, now=now
+                        )
+                        if not isinstance(error, Exception):
+                            _append_attempt(registry, grant, attempt)
+                            raise
+                    _append_attempt(registry, grant, attempt)
+                    attempts.append(attempt)
+
+            finished_at = now()
+            with registry._connection() as conn:
+                conn.execute(
+                    "UPDATE families SET confirmed_at = ? WHERE family_id = ?",
+                    [finished_at, family_id],
+                )
+        except BaseException as error:
+            if opened or grant is not None:
+                error.add_note(recovery_message(family_id))
+            raise
+
+        variant_order = {variant_id: index for index, variant_id in enumerate(variants)}
+        attempts.sort(key=lambda attempt: variant_order.get(attempt.variant_id, len(variants)))
+        attempted = {attempt.variant_id for attempt in attempts}
+        not_run = [variant_id for variant_id in variants if variant_id not in attempted]
+        return ConfirmResult(family_id, attempts, finished_only=opened, not_run=not_run)

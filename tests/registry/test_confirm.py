@@ -8,8 +8,8 @@ from registry.conftest import commit_config
 from tt.access import DataAccess, HoldoutError
 from tt.registry import Registry
 from tt.registry import confirm as confirmation
-from tt.registry.confirm import ConfirmError, ConfirmGrant, open_holdout
-from tt.registry.families import lock_family
+from tt.registry.confirm import ConfirmError, ConfirmGrant, _open_holdout
+from tt.registry.families import family_sha256, lock_family
 from tt.registry.runs import RUNNERS, Attempt, Metric, Runner, VerdictError, write_verdict
 
 NOW = datetime(2026, 12, 10, tzinfo=UTC)
@@ -29,6 +29,18 @@ def confirmed_at(registry: Registry) -> datetime | None:
         row = conn.execute("SELECT confirmed_at FROM families WHERE family_id = 'F0003'").fetchone()
     assert row is not None
     return row[0]
+
+
+def test_only_confirm_module_can_open_the_holdout() -> None:
+    src = Path(__file__).parents[2] / "src/tt"
+    confirm_module = src / "registry/confirm.py"
+    for path in src.rglob("*"):
+        if path.is_file() and path != confirm_module and "__pycache__" not in path.parts:
+            contents = path.read_bytes()
+            assert b"_open_holdout" not in contents, path
+            assert b"open_holdout(" not in contents, path
+    assert hasattr(confirmation, "_open_holdout")
+    assert not hasattr(confirmation, "open_holdout")
 
 
 @pytest.mark.parametrize(
@@ -86,7 +98,7 @@ def test_preflight_refuses_unready_families(
     with pytest.raises(ConfirmError, match=message):
         confirmation.preflight(registry, run_repo, "F0003")
     with pytest.raises(ConfirmError, match=message):
-        open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
+        _open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
     assert holdout_events(registry) == []
 
 
@@ -169,10 +181,95 @@ def test_variant_error_is_recorded_and_confirmation_is_final(
     assert confirmed_at(registry) == NOW
 
 
+def test_error_before_execute_creates_a_confirm_attempt(
+    registry: Registry,
+    run_repo: Path,
+    family_file: Path,
+    ready: list[Attempt],
+    count_runner: Runner,
+) -> None:
+    digest = family_sha256(family_file)
+    seen = []
+
+    def edit_after_running(*args) -> list[Metric]:
+        seen.append(args[2].id)
+        metrics = count_runner(*args)
+        family_file.write_bytes(family_file.read_bytes() + b"\n# changed during confirmation\n")
+        return metrics
+
+    result = confirmation.confirm(
+        registry, run_repo, run_repo / "data", "F0003", "F0003", now=now, runner=edit_after_running
+    )
+    first, second = result.attempts
+    assert seen == ["v1"]
+    assert first.status == "ok"
+    assert second.status == "error"
+    assert second.error is not None and second.error.startswith("FamilyLockError:")
+    assert holdout_events(registry) == [("F0003", [first.attempt_id, second.attempt_id])]
+    assert confirmed_at(registry) == NOW
+    with registry._connection() as conn:
+        assert conn.execute(
+            """
+            SELECT family_id, variant_id, mode, start, "end", initiator, family_sha256,
+                git_commit, snapshot_id, config_hash, run_key, git_dirty, seed, status, error,
+                started_at, finished_at
+            FROM runs WHERE attempt_id = ?
+            """,
+            [second.attempt_id],
+        ).fetchone() == (
+            "F0003",
+            "v2",
+            "confirm",
+            date(2022, 1, 1),
+            date(2025, 12, 31),
+            "owner",
+            digest,
+            "",
+            "",
+            "",
+            "",
+            True,
+            20261209,
+            "error",
+            second.error,
+            NOW,
+            NOW,
+        )
+
+
+def test_interruption_is_recorded_once_and_reraised(
+    registry: Registry, run_repo: Path, ready: list[Attempt], count_runner: Runner
+) -> None:
+    def interrupt_second(*args) -> list[Metric]:
+        if args[2].id == "v2":
+            raise KeyboardInterrupt("interrupted")
+        return count_runner(*args)
+
+    data_root = run_repo / "data"
+    with pytest.raises(KeyboardInterrupt, match="interrupted"):
+        confirmation.confirm(
+            registry, run_repo, data_root, "F0003", "F0003", now=now, runner=interrupt_second
+        )
+    assert confirmed_at(registry) is None
+    with registry._connection() as conn:
+        attempts = conn.execute(
+            "SELECT attempt_id, status FROM runs WHERE mode = 'confirm' ORDER BY variant_id"
+        ).fetchall()
+    assert [status for _, status in attempts] == ["ok", "error"]
+    assert holdout_events(registry) == [("F0003", [attempt_id for attempt_id, _ in attempts])]
+
+    result = confirmation.confirm(registry, run_repo, data_root, "F0003", "F0003", now=now)
+    assert result.finished_only
+    assert result.not_run == []
+    assert [(attempt.attempt_id, attempt.status) for attempt in result.attempts] == attempts
+    assert result.attempts[1].error == "KeyboardInterrupt: interrupted"
+    assert Metric("BTC.spot.test", "n_bars", 5.0) in result.attempts[0].metrics
+
+
 def test_interrupted_confirmation_finishes_without_preflight_or_runs(
     registry: Registry, run_repo: Path, ready: list[Attempt], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
+    _open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
     (run_repo / "untracked").touch()
     monkeypatch.delitem(RUNNERS, "event")
 
@@ -183,6 +280,7 @@ def test_interrupted_confirmation_finishes_without_preflight_or_runs(
     result = confirmation.confirm(registry, run_repo, run_repo / "data", "F0003", "F0003", now=now)
     assert result.finished_only
     assert result.attempts == []
+    assert result.not_run == ["v1", "v2"]
     assert confirmed_at(registry) == NOW
     assert holdout_events(registry) == [("F0003", [])]
     with registry._connection() as conn:
@@ -196,11 +294,11 @@ def test_confirm_grant_cannot_open_access_after_completion(
     grants = []
 
     def capture_grant(*args, **kwargs) -> ConfirmGrant:
-        grant = open_holdout(*args, **kwargs)
+        grant = _open_holdout(*args, **kwargs)
         grants.append(grant)
         return grant
 
-    monkeypatch.setattr(confirmation, "open_holdout", capture_grant)
+    monkeypatch.setattr(confirmation, "_open_holdout", capture_grant)
     confirmation.confirm(registry, run_repo, data_root, "F0003", "F0003", now=now)
     (grant,) = grants
     with pytest.raises(HoldoutError):

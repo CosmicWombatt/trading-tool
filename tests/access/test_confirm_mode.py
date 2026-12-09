@@ -21,7 +21,7 @@ from registry.conftest import run_repo as run_repo
 from tt import registry as registry_module
 from tt.access import DataAccess, HoldoutError, access_for
 from tt.registry import Registry
-from tt.registry.confirm import ConfirmGrant, confirm, open_holdout
+from tt.registry.confirm import ConfirmGrant, _open_holdout, confirm
 from tt.registry.runs import Attempt
 
 SERIES_ID = "BTC.spot.test"
@@ -34,7 +34,7 @@ def midnight(day: str) -> datetime:
 
 @pytest.fixture
 def grant(registry: Registry, holdout_data_root: Path, ready: list[Attempt]) -> ConfirmGrant:
-    return open_holdout(
+    return _open_holdout(
         registry, holdout_data_root.parent, "F0003", "F0003", initiator="owner", now=lambda: NOW
     )
 
