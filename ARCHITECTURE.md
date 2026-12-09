@@ -1,6 +1,6 @@
 # Trading Tool — Architecture
 
-Status: v0.3.3, 2026-12-07 (session bars, folding and source releases in §4.5 and §4.7; observations and release rules in §4.5; Phase 1b design calls in §4; v0.3 revised after external review of v0.2). Read with PRD.md. Phases 1–3 are specified in detail; later phases are outlined and will be refined when reached.
+Status: v0.3.4, 2026-12-09 (Phase 2.1 access boundaries, family checks and registry rules in §7; session bars, folding and source releases in §4.5 and §4.7; observations and release rules in §4.5; Phase 1b design calls in §4; v0.3 revised after external review of v0.2). Read with PRD.md. Phases 1–3 are specified in detail; later phases are outlined and will be refined when reached.
 
 ## 1. Overview
 
@@ -275,12 +275,12 @@ Swing points (zigzag with ATR threshold), zones (clustered swing prices), trendl
 ### 7.1 Data access modes
 
 ```python
-access = DataAccess(mode="dev" | "confirm" | "live", family=None | FamilyLock)
+access = DataAccess(mode="dev" | "confirm" | "live", data_root, snapshot_id=None, grant=None, family_id=None)
 ```
 
 | Mode | Signals and charts may read | Outcomes (forward labels, fills, returns, scenario resolution) may use | Who |
 | --- | --- | --- | --- |
-| `dev` | data with `available_at < holdout.start` | only bars with `bar_end < holdout.start`; an observation at t with horizon h is usable only if t + h < holdout.start | owner, Codex tests, MCP |
+| `dev` | data with `available_at < holdout.start` | only bars with `bar_end <= holdout.start`; an observation at t with horizon h is usable only if t + h <= holdout.start | owner, Codex tests, MCP |
 | `confirm` | data up to `holdout.end` | holdout window, for one locked family, once | owner only, via `tt confirm <family>` |
 | `live` | all data | forward period only (after `holdout.end`, or after a rule's registration for the forward record); never holdout outcomes for unconfirmed families | dashboard, alerts, scenario resolution, MCP |
 
@@ -288,7 +288,11 @@ Phase 1b ships `DataAccess` with `live` mode only, used by `tt data check` (qual
 
 `holdout.start = 2022-01-01`, `holdout.end = 2025-12-31` in `settings.yaml`; changing either is a decision note and invalidates nothing already confirmed. The guard lives in `access/`, below every caller; engine, registry replay, chartbook replay and MCP all construct a `DataAccess`. Notebooks that read Parquet files directly bypass the guard, which is why notebooks never produce evidence.
 
-Leak-path tests (Phase 2): forward labels near the boundary; walk-forward splits; `tt run replay` of a dev run; registry queries for confirm results of unlocked families; scenario resolution in dev; MCP tool calls.
+Boundaries (Phase 2.1). `holdout.start` is 2022-01-01 00:00 UTC and the holdout ends at 2026-01-01 00:00 UTC (the end of `holdout.end`). A bar is a holdout bar if any part of `[bar_start, bar_end)` falls inside the holdout, so a weekly bar from 2021-12-27 to 2022-01-03 is a holdout bar. Reads (`bars`, `observations`) are cut by `available_at`: dev `< holdout.start`, confirm `< holdout end`, live unrestricted. Outcomes are read only through `outcome_bars(series_id, timeframe, after, until)`, which returns bars with `after < bar_end <= until` and raises `HoldoutError` instead of truncating: dev needs `until <= holdout.start`; confirm needs `until <=` the holdout end; live refuses any window holding a holdout bar unless `family_id` names a family whose confirmation is complete. `quality()` is live only, because its issue list names holdout dates and jumps.
+
+Confirm mode needs a `ConfirmGrant`, which only `open_holdout` issues (called by `tt confirm`, initiator `owner`). `DataAccess` checks the grant against the registry: its holdout event exists, matches the grant id and the locked family's hash, and the family's confirmation is not yet complete; after `tt confirm` finishes, the grant no longer opens anything. `access_for(initiator, mode, ...)` is the entry point for callers that are not the owner: initiators `codex` and `ai` (MCP) get dev or live only. The holdout dates come from the repository's `config/settings.yaml`; no argument, environment variable or fixture overrides them.
+
+Leak-path tests (Phase 2.1, `tests/access/test_leak_paths.py`): forward labels near both boundaries; chartbook replay in dev and scenario-resolution outcome reads in live; `tt run replay` of a dev run; registry reads of confirm results; project-API access as a notebook would use it; the access an MCP caller gets. Walk-forward splits are added in 2.4 and MCP tool calls in Phase 5.
 
 ### 7.2 Hypothesis families
 
@@ -311,7 +315,9 @@ inspiration: "Owner observation of 2023 BTC price action"   # disclosed per PRD 
 registered_at: 2026-12-10
 ```
 
-`tt families lock F0003` stores the file's hash. Editing a locked family is refused; a change is a new family. `tt confirm F0003` requires the lock, asks for typed confirmation, runs every variant on the holdout once, writes results, and marks the question as confirmed. A new family that declares `supersedes: F0003` can only earn `forward` evidence.
+`tt families lock F0003` stores the file's SHA-256 (of its exact bytes) in the registry. Nothing can stop a file being edited on disk, so every command that uses a family (dev runs, replay, confirm) compares the file with its lock and refuses a locked family whose file changed: a change is a new family. Required fields: `id` (`F` and four digits, matching the file name prefix), `question`, `claim_type` (one of §7.3), `instrument`, `timeframe`, `signal`, `variants` (at least one, unique ids), `outcome`, `comparator` (with `kind`), `minimum_worthwhile_effect`, `evidence_required` (with `q_value_max`, `effect_ci_excludes`, `min_independent_events`) and `registered_at`; `inspiration` and `supersedes` are optional. Unknown keys are refused.
+
+`tt confirm F0003` checks, before anything touches the holdout: the family is locked and its file unchanged; no family linked to it through `supersedes` (in either direction) has opened the holdout; the working tree is clean; an engine exists for its claim type; and every variant has a successful dev run from a clean tree on the current file. It then asks the owner to type the family id, records a holdout event (one per family, ever), runs every variant once in confirm mode, and marks the family confirmed. The holdout counts as used once the event is recorded: a variant that fails is recorded as an error and the confirmation is still final; if the command dies part way, running it again finishes the confirmation without running anything (owner, 2026-12-09). A family that declares `supersedes: F0003` can only earn `forward` evidence.
 
 ### 7.3 Claim types and comparators
 
@@ -334,16 +340,20 @@ Long/flat, weights in [0, 1]. A decision happens at the signal's `available_at`.
 | Table | Key columns |
 | --- | --- |
 | `families` | id, yaml, sha256, locked_at, confirmed_at, supersedes |
-| `runs` | attempt_id (ULID), run_key, family_id, variant_id, mode, start, end, git_commit, git_dirty, snapshot_id, config_hash, seed, initiator (`owner`/`codex`/`ai`), status (`ok`/`error`), error, started_at, finished_at |
+| `runs` | attempt_id (ULID), run_key, family_id, family_sha256, variant_id, mode, start, end, git_commit, git_dirty, snapshot_id, config_hash, seed, initiator (`owner`/`codex`/`ai`), status (`running`/`ok`/`error`), error, replay_of, started_at, finished_at |
 | `trials` | family_id, variant_id, first_attempt_id (each distinct variant evaluated counts once) |
 | `metrics` | attempt_id, series, metric, value, ci_low, ci_high |
 | `trades` | attempt_id, decision_at, fill_series, fill_bar_end, price_type, cost_bps, first_return |
 | `verdicts` | family_id, variant_id, stage (`dev`/`confirm`/`forward`), verdict, q_value, effect, ci_low, ci_high, n_independent, attempt_id |
 | `forward_record` | rule (signal@version + params), recorded_at, state, snapshot_id |
 | `scenarios`, `scenario_branches`, `anchors`, `scenario_resolutions` | §5.2 |
-| `holdout_events` | family_id, opened_at, attempt_ids |
+| `holdout_events` | family_id (unique), grant_id, opened_at, attempt_ids |
 
-`run_key = sha256(canonical JSON of {family_id, family_sha256, variant_id, mode, start, end, git_commit, snapshot_id, config_hash, seed})`. Every attempt is a row, including failures and repeats with the same `run_key`. Runs from a dirty working tree are recorded but cannot produce a verdict. `tt run replay <attempt_id>` re-executes in the same mode and asserts identical metrics.
+`run_key = sha256(canonical JSON of {family_id, family_sha256, variant_id, mode, start, end, git_commit, snapshot_id, config_hash, seed})`. `config_hash` is the SHA-256 of `config/settings.yaml` and `config/instruments.yaml`; `seed` comes from `settings.yaml`. Every attempt is a row, written as `running` before the work starts and updated to `ok` or `error`, so a crash leaves a visible row; failures and repeats with the same `run_key` are all kept. A trial is counted at a variant's first `ok` attempt in any mode. Runs from a dirty working tree are recorded but cannot produce a verdict; a verdict also needs an `ok` attempt whose mode matches its stage.
+
+`tt run replay <attempt_id>` re-executes a dev run in dev mode as a new attempt (`replay_of` set), refuses if the family file no longer matches the run's hash, and reports whether every metric is identical (exit code 1 if not). Confirm runs are not replayed: their recorded metrics are the final record (Claude, 2026-12-09; may be revisited in 2.4).
+
+Registry reads take a mode. Dev reads never return confirm-mode runs, their metrics or trades, or confirm-stage verdicts. Live reads return them only for families whose confirmation is complete (owner, 2026-12-09).
 
 ## 8. Outputs (Phases 3–5)
 
@@ -363,6 +373,7 @@ Long/flat, weights in [0, 1]. A decision happens at the signal's `available_at`.
 | `tt dashboard` | open the dashboard |
 | `tt scenarios resolve` | resolve open scenarios against new bars |
 | `tt dev run F0003` | run a family in dev mode |
+| `tt run replay <attempt_id>` | re-run a logged dev run and check its metrics match |
 | `tt families lock F0003` | freeze a family before confirmation |
 | `tt confirm F0003` | owner-only, one-time holdout confirmation |
 | `tt alerts check` | evaluate live rules, send ntfy if needed |
