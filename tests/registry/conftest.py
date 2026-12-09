@@ -1,6 +1,7 @@
 import random
 import subprocess
-from datetime import date
+from collections.abc import Callable
+from datetime import UTC, date, datetime
 from pathlib import Path
 from shutil import copyfile
 
@@ -8,8 +9,20 @@ import pytest
 
 from tt.access import DataAccess
 from tt.registry import Registry
-from tt.registry.families import Family, Variant
-from tt.registry.runs import Metric, Runner
+from tt.registry.families import Family, Variant, lock_family
+from tt.registry.runs import RUNNERS, Attempt, Metric, Runner, execute
+
+NOW = datetime(2026, 12, 10, tzinfo=UTC)
+
+
+def commit_config(repo_root: Path) -> None:
+    subprocess.run(["git", "add", "config"], cwd=repo_root, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", "Evaluation fixture"],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+    )
 
 
 @pytest.fixture
@@ -34,8 +47,7 @@ def run_repo(holdout_data_root: Path, family_file: Path, monkeypatch: pytest.Mon
     git("config", "user.name", "Registry Tests")
     git("config", "user.email", "registry@example.invalid")
     (root / ".git/info/exclude").write_text("/data/\n", encoding="utf-8")
-    git("add", "config")
-    git("-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", "Evaluation fixture")
+    commit_config(root)
     return root
 
 
@@ -55,3 +67,45 @@ def count_runner() -> Runner:
         ]
 
     return count
+
+
+@pytest.fixture
+def dev_attempt(
+    registry: Registry, run_repo: Path, count_runner: Runner, monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., Attempt]:
+    monkeypatch.setitem(RUNNERS, "event", count_runner)
+
+    def run(variant_id: str, *, family_id: str = "F0003", runner: Runner | None = None) -> Attempt:
+        return execute(
+            registry,
+            run_repo,
+            run_repo / "data",
+            family_id,
+            variant_id,
+            "dev",
+            date(2013, 1, 1),
+            date(2021, 12, 31),
+            initiator="codex",
+            now=lambda: NOW,
+            runner=runner,
+        )
+
+    return run
+
+
+@pytest.fixture
+def ready_family(
+    registry: Registry, run_repo: Path, dev_attempt: Callable[..., Attempt]
+) -> Callable[[str], list[Attempt]]:
+    def prepare(family_id: str) -> list[Attempt]:
+        lock_family(registry, run_repo, family_id, NOW)
+        attempts = [dev_attempt(variant_id, family_id=family_id) for variant_id in ("v1", "v2")]
+        assert [attempt.status for attempt in attempts] == ["ok", "ok"]
+        return attempts
+
+    return prepare
+
+
+@pytest.fixture
+def ready(ready_family: Callable[[str], list[Attempt]]) -> list[Attempt]:
+    return ready_family("F0003")

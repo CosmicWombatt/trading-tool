@@ -166,7 +166,7 @@ def test_registry_schema_coexists_with_scenario_store(tmp_path: Path) -> None:
             "attempt_id"
         ),
         "forward_record": "rule recorded_at state snapshot_id",
-        "holdout_events": "family_id grant_id opened_at attempt_ids",
+        "holdout_events": "family_id grant_id opened_at attempt_ids secret_sha256",
     }
     with duckdb.connect(str(db_path)) as connection:
         for table, columns in expected.items():

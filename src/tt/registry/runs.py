@@ -163,8 +163,14 @@ def execute(
         or start > end
     ):
         raise ValueError("Run start and end must be calendar dates in chronological order")
-    if mode == "dev" and end >= load_holdout_settings().holdout_start:
+    holdout = load_holdout_settings()
+    if mode == "dev" and end >= holdout.holdout_start:
         raise ValueError("Dev run end must be before the holdout start")
+    if mode == "confirm" and (start, end) != (holdout.holdout_start, holdout.holdout_end):
+        raise ValueError(
+            f"Confirm run must use the full holdout window ({holdout.holdout_start} to "
+            f"{holdout.holdout_end})"
+        )
 
     started_at = now()
     attempt_id = new_attempt_id(started_at)
@@ -183,6 +189,16 @@ def execute(
     key = ""
     # Commit the attempt before setup so a process exit during setup is visible too.
     with registry._connection() as conn:
+        if (
+            mode == "confirm"
+            and conn.execute(
+                "SELECT 1 FROM runs WHERE family_id = ? AND variant_id = ? "
+                "AND mode = 'confirm' LIMIT 1",
+                [family_id, variant_id],
+            ).fetchone()
+            is not None
+        ):
+            raise ValueError(f"A confirm attempt already exists for {family_id}/{variant_id}")
         conn.execute(
             """
             INSERT INTO runs (
@@ -298,9 +314,9 @@ def write_verdict(
     with registry._connection() as conn:
         eligible = conn.execute(
             """
-            SELECT 1 FROM runs
-            WHERE attempt_id = ? AND family_id = ? AND variant_id = ? AND mode = ?
-                AND status = 'ok' AND NOT git_dirty
+            SELECT r.family_sha256, f.sha256 FROM runs r LEFT JOIN families f USING (family_id)
+            WHERE r.attempt_id = ? AND r.family_id = ? AND r.variant_id = ? AND r.mode = ?
+                AND r.status = 'ok' AND NOT r.git_dirty
             """,
             [attempt_id, family_id, variant_id, mode],
         ).fetchone()
@@ -308,6 +324,10 @@ def write_verdict(
             raise VerdictError(
                 f"Attempt {attempt_id} must be a clean, successful {mode} run "
                 f"of {family_id}/{variant_id} to write a {stage} verdict"
+            )
+        if stage == "confirm" and eligible[0] != eligible[1]:
+            raise VerdictError(
+                f"Attempt {attempt_id} does not match the locked hash of {family_id}"
             )
         conn.execute(
             "INSERT INTO verdicts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

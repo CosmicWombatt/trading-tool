@@ -13,11 +13,12 @@ from typing import Annotated
 import duckdb
 import typer
 
-from tt.access import DataAccess
+from tt.access import DataAccess, load_holdout_settings
 from tt.config import load_config
 from tt.data_update import fetch_all
 from tt.paths import find_repo_root
 from tt.registry import Registry
+from tt.registry import confirm as confirmation
 from tt.registry.families import FamilyError, lock_family
 from tt.registry.runs import replay
 from tt.sources.http import HttpClient, redact_error
@@ -78,6 +79,62 @@ def lock(family_id: str) -> None:
         typer.echo(f"{result.family_id} is already locked (since {result.locked_at.isoformat()})")
     else:
         typer.echo(f"Locked {result.family_id} (sha256 {result.sha256[:12]})")
+
+
+@app.command("confirm")
+def confirm_family(family_id: str) -> None:
+    """Run a locked family once on the holdout or finalize an interrupted confirmation."""
+    root = _repo_root()
+    data_root = root / "data"
+    registry = Registry(data_root / "tt.duckdb")
+    family = None
+    try:
+        if not confirmation.confirmation_pending(registry, family_id):
+            family = confirmation.preflight(registry, root, family_id)
+    except confirmation.ConfirmError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
+
+    if family is None:
+        typer.echo(f"Finish the interrupted confirmation for {family_id}?")
+    else:
+        holdout = load_holdout_settings()
+        typer.echo(family.question)
+        typer.echo("Variants: " + ", ".join(variant.id for variant in family.variants))
+        typer.echo(
+            f"This uses the holdout ({holdout.holdout_start} to {holdout.holdout_end}) "
+            "for this family once. It cannot be undone."
+        )
+
+    try:
+        typed = typer.prompt(f"Type {family_id} to confirm", default="", show_default=False)
+    except typer.Abort:
+        typed = ""
+    if typed != family_id:
+        typer.echo("Not confirmed.")
+        raise typer.Exit(1)
+
+    try:
+        result = confirmation.confirm(registry, root, data_root, family_id, typed, now=now)
+    except (confirmation.ConfirmError, FamilyError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
+
+    if result.finished_only:
+        typer.echo(f"Confirmation for {family_id} is final.")
+        return
+
+    assert family is not None
+    for variant, attempt in zip(family.variants, result.attempts, strict=True):
+        typer.echo(f"{variant.id} {attempt.status}")
+        if attempt.error is not None:
+            typer.echo(f"  {redact_error(attempt.error)}")
+        for metric in attempt.metrics:
+            typer.echo(f"  {metric.series} {metric.metric} {metric.value}")
+
+    if any(attempt.status != "ok" for attempt in result.attempts):
+        typer.echo(f"Confirmation for {family_id} is final.")
+        raise typer.Exit(1)
 
 
 @run.command("replay")

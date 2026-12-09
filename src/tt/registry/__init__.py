@@ -89,9 +89,19 @@ _SCHEMA = """
         family_id VARCHAR PRIMARY KEY,
         grant_id VARCHAR NOT NULL UNIQUE,
         opened_at TIMESTAMPTZ NOT NULL,
-        attempt_ids VARCHAR[] NOT NULL
+        attempt_ids VARCHAR[] NOT NULL,
+        secret_sha256 VARCHAR NOT NULL
     );
 """
+
+
+def _connect(db_path: Path, *, read_only: bool = False) -> duckdb.DuckDBPyConnection:
+    for delay in (0.1, 0.2, 0.4, 0.8):
+        try:
+            return duckdb.connect(str(db_path), read_only=read_only)
+        except (duckdb.IOException, duckdb.ConnectionException):
+            sleep(delay)
+    return duckdb.connect(str(db_path), read_only=read_only)
 
 
 class Registry:
@@ -105,16 +115,6 @@ class Registry:
 
     @contextmanager
     def _connection(self) -> Iterator[duckdb.DuckDBPyConnection]:
-        with _CONNECTION_LOCK:
-            for attempt in range(5):
-                try:
-                    connection = duckdb.connect(str(self._db_path))
-                except duckdb.IOException:
-                    if attempt == 4:
-                        raise
-                    sleep(0.1 * 2**attempt)
-                else:
-                    with connection:
-                        connection.execute("SET TimeZone = 'UTC'")
-                        yield connection
-                    return
+        with _CONNECTION_LOCK, _connect(self._db_path) as connection:
+            connection.execute("SET TimeZone = 'UTC'")
+            yield connection

@@ -1,14 +1,38 @@
-"""Issue a one-time holdout grant for a locked hypothesis family."""
+"""Confirm a locked hypothesis family once on the holdout."""
 
+import os
+import subprocess
 from collections import defaultdict
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime
+from fcntl import LOCK_EX, flock
+from hashlib import sha256
 from pathlib import Path
+from secrets import token_hex
 
+from duckdb import DuckDBPyConnection
+
+from tt.access import load_holdout_settings
 from tt.registry import Registry
-from tt.registry.families import check_family, load_family
-from tt.registry.runs import new_attempt_id
+from tt.registry.families import (
+    Family,
+    FamilyError,
+    check_family,
+    family_path,
+    family_sha256,
+    load_family,
+)
+from tt.registry.runs import (
+    Attempt,
+    NoEngineError,
+    Runner,
+    execute,
+    git_state,
+    new_attempt_id,
+    runner_for,
+)
 
 
 @dataclass(frozen=True)
@@ -16,6 +40,14 @@ class ConfirmGrant:
     family_id: str
     grant_id: str
     family_sha256: str
+    secret: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class ConfirmResult:
+    family_id: str
+    attempts: list[Attempt]
+    finished_only: bool
 
 
 class ConfirmError(ValueError):
@@ -38,6 +70,95 @@ def _related_families(family_id: str, supersedes: list[tuple[str, str | None]]) 
     return related
 
 
+def _confirmation_state(conn: DuckDBPyConnection, family_id: str) -> tuple[bool, bool]:
+    row = conn.execute(
+        """
+        SELECT f.confirmed_at IS NOT NULL, h.family_id IS NOT NULL
+        FROM families f LEFT JOIN holdout_events h USING (family_id)
+        WHERE f.family_id = ?
+        """,
+        [family_id],
+    ).fetchone()
+    return (False, False) if row is None else (row[0], row[1])
+
+
+def confirmation_pending(registry: Registry, family_id: str) -> bool:
+    """Return whether a recorded opening still needs to be finalized."""
+    with registry._connection() as conn:
+        confirmed, opened = _confirmation_state(conn, family_id)
+    return opened and not confirmed
+
+
+def _require_unused(conn: DuckDBPyConnection, repo_root: Path, family_id: str) -> None:
+    confirmed, _ = _confirmation_state(conn, family_id)
+    if confirmed:
+        raise ConfirmError(f"Family {family_id} is already confirmed")
+
+    supersedes: list[tuple[str, str | None]] = conn.execute(
+        "SELECT family_id, supersedes FROM families WHERE supersedes IS NOT NULL"
+    ).fetchall()
+    try:
+        for path in sorted((repo_root / "config/families").glob("*.yaml")):
+            family = load_family(path)
+            supersedes.append((family.id, family.supersedes))
+    except FamilyError as error:
+        raise ConfirmError(str(error)) from error
+    related = _related_families(family_id, supersedes)
+    used = conn.execute(
+        "SELECT family_id FROM holdout_events WHERE family_id IN (SELECT unnest(?)) "
+        "ORDER BY family_id LIMIT 1",
+        [sorted(related)],
+    ).fetchone()
+    if used is not None:
+        raise ConfirmError(
+            f"{used[0]} has already opened the holdout. "
+            "New variants of a question can earn only forward evidence."
+        )
+
+
+def preflight(registry: Registry, repo_root: Path, family_id: str) -> Family:
+    """Check eligibility without opening the holdout."""
+    try:
+        family, digest, locked_at = check_family(registry, repo_root, family_id)
+    except FamilyError as error:
+        raise ConfirmError(str(error)) from error
+    if locked_at is None:
+        raise ConfirmError(f"Family {family_id} is not locked")
+
+    with registry._connection() as conn:
+        _require_unused(conn, repo_root, family_id)
+    try:
+        _, dirty = git_state(repo_root)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ConfirmError("Could not check the working tree") from error
+    if dirty:
+        raise ConfirmError("The working tree is dirty")
+    try:
+        runner_for(family)
+    except NoEngineError as error:
+        raise ConfirmError(str(error)) from error
+
+    with registry._connection() as conn:
+        ready = {
+            variant_id
+            for (variant_id,) in conn.execute(
+                """
+                SELECT DISTINCT variant_id FROM runs
+                WHERE family_id = ? AND family_sha256 = ? AND mode = 'dev'
+                    AND status = 'ok' AND NOT git_dirty
+                """,
+                [family_id, digest],
+            ).fetchall()
+        }
+    missing = [variant.id for variant in family.variants if variant.id not in ready]
+    if missing:
+        raise ConfirmError(
+            "Variants need a clean, successful dev run on the current family file: "
+            + ", ".join(missing)
+        )
+    return family
+
+
 def open_holdout(
     registry: Registry,
     repo_root: Path,
@@ -51,37 +172,98 @@ def open_holdout(
         raise PermissionError("Only the owner can open the holdout")
     if typed != family_id:
         raise ConfirmError(f"The typed confirmation must exactly match {family_id}")
-    _, family_sha256, locked_at = check_family(registry, repo_root, family_id)
-    if locked_at is None:
-        raise ConfirmError(f"Family {family_id} is not locked")
+    preflight(registry, repo_root, family_id)
 
-    # Keep the eligibility check and insert under the same registry write connection.
+    # Recheck the one-time opening within the write transaction.
     with registry._connection() as conn:
         conn.begin()
-        supersedes: list[tuple[str, str | None]] = conn.execute(
-            "SELECT family_id, supersedes FROM families WHERE supersedes IS NOT NULL"
-        ).fetchall()
-        for path in sorted((repo_root / "config/families").glob("*.yaml")):
-            family = load_family(path)
-            supersedes.append((family.id, family.supersedes))
-        related = _related_families(family_id, supersedes)
-        used = conn.execute(
-            "SELECT family_id FROM holdout_events WHERE family_id IN (SELECT unnest(?)) "
-            "ORDER BY family_id LIMIT 1",
-            [sorted(related)],
+        _require_unused(conn, repo_root, family_id)
+        locked = conn.execute(
+            "SELECT sha256 FROM families WHERE family_id = ?", [family_id]
         ).fetchone()
-        if used is not None:
-            raise ConfirmError(
-                f"{used[0]} has already opened the holdout. "
-                "New variants of a question can earn only forward evidence."
-            )
+        if locked is None:
+            raise ConfirmError(f"Family {family_id} is not locked")
+        try:
+            digest = family_sha256(family_path(repo_root, family_id))
+        except FamilyError as error:
+            raise ConfirmError(str(error)) from error
+        if digest != locked[0]:
+            raise ConfirmError(f"Family {family_id} locked file changed. A change is a new family.")
 
         opened_at = now()
-        grant = ConfirmGrant(family_id, new_attempt_id(opened_at), family_sha256)
+        grant = ConfirmGrant(family_id, new_attempt_id(opened_at), digest, token_hex(32))
         conn.execute(
-            "INSERT INTO holdout_events (family_id, grant_id, opened_at, attempt_ids) "
-            "VALUES (?, ?, ?, [])",
-            [family_id, grant.grant_id, opened_at],
+            """
+            INSERT INTO holdout_events (family_id, grant_id, opened_at, attempt_ids, secret_sha256)
+            VALUES (?, ?, ?, [], ?)
+            """,
+            [family_id, grant.grant_id, opened_at, sha256(grant.secret.encode()).hexdigest()],
         )
         conn.commit()
     return grant
+
+
+@contextmanager
+def _confirmation_lock(repo_root: Path) -> Iterator[None]:
+    # Serialize confirmations so a second process cannot finalize an active run.
+    fd = os.open(repo_root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        flock(fd, LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def confirm(
+    registry: Registry,
+    repo_root: Path,
+    data_root: Path,
+    family_id: str,
+    typed: str,
+    *,
+    now: Callable[[], datetime],
+    runner: Runner | None = None,
+) -> ConfirmResult:
+    with _confirmation_lock(repo_root):
+        with registry._connection() as conn:
+            confirmed, opened = _confirmation_state(conn, family_id)
+        if confirmed:
+            raise ConfirmError(f"Family {family_id} is already confirmed")
+        if typed != family_id:
+            raise ConfirmError(f"The typed confirmation must exactly match {family_id}")
+
+        attempts = []
+        if not opened:
+            holdout = load_holdout_settings()
+            grant = open_holdout(registry, repo_root, family_id, typed, initiator="owner", now=now)
+            family, _, _ = check_family(registry, repo_root, family_id)
+            for variant in family.variants:
+                attempt = execute(
+                    registry,
+                    repo_root,
+                    data_root,
+                    family_id,
+                    variant.id,
+                    "confirm",
+                    holdout.holdout_start,
+                    holdout.holdout_end,
+                    initiator="owner",
+                    now=now,
+                    runner=runner,
+                    grant=grant,
+                )
+                with registry._connection() as conn:
+                    conn.execute(
+                        "UPDATE holdout_events SET attempt_ids = list_append(attempt_ids, ?) "
+                        "WHERE grant_id = ?",
+                        [attempt.attempt_id, grant.grant_id],
+                    )
+                attempts.append(attempt)
+
+        finished_at = now()
+        with registry._connection() as conn:
+            conn.execute(
+                "UPDATE families SET confirmed_at = ? WHERE family_id = ?",
+                [finished_at, family_id],
+            )
+        return ConfirmResult(family_id, attempts, finished_only=opened)

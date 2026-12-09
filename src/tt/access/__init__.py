@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import UTC, datetime, time, timedelta
+from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -13,6 +14,7 @@ import polars as pl
 
 from tt.config import Settings, load_settings
 from tt.paths import find_repo_root
+from tt.registry import _connect
 from tt.store.curate import BARS_SCHEMA, OBSERVATIONS_SCHEMA
 from tt.store.snapshot import read_current
 
@@ -34,7 +36,7 @@ class HoldoutError(PermissionError):
 
 def _registry_has(db_path: Path, query: str, params: list[str]) -> bool:
     try:
-        with duckdb.connect(str(db_path), read_only=True) as connection:
+        with _connect(db_path, read_only=True) as connection:
             return connection.execute(query, params).fetchone() is not None
     except duckdb.Error:
         # An unavailable registry cannot authorize holdout access.
@@ -109,14 +111,11 @@ class DataAccess:
     def bars(self, series_id: str | None = None, timeframe: str | None = None) -> pl.DataFrame:
         self._require_active_grant()
         bars = self._scan_bars(series_id, timeframe)
-        if self._mode == "dev":
+        if self._mode != "live":
             # bar_end is a backstop in case a bar's available_at was set too early.
-            holdout_start = self.holdout[0]
-            bars = bars.filter(
-                (pl.col("available_at") < holdout_start) & (pl.col("bar_end") <= holdout_start)
-            )
-        elif self._mode == "confirm":
-            bars = bars.filter(pl.col("available_at") < self.holdout[1])
+            start, end = self.holdout
+            cutoff = start if self._mode == "dev" else end
+            bars = bars.filter((pl.col("available_at") < cutoff) & (pl.col("bar_end") <= cutoff))
         return bars.collect()
 
     def outcome_bars(
@@ -191,8 +190,14 @@ class DataAccess:
             """
             SELECT 1 FROM holdout_events JOIN families USING (family_id)
             WHERE family_id = ? AND grant_id = ? AND sha256 = ? AND confirmed_at IS NULL
+                AND secret_sha256 = ?
             """,
-            [grant.family_id, grant.grant_id, grant.family_sha256],
+            [
+                grant.family_id,
+                grant.grant_id,
+                grant.family_sha256,
+                sha256(grant.secret.encode()).hexdigest(),
+            ],
         ):
             raise HoldoutError("The confirm grant does not match an open holdout event")
 
