@@ -1,5 +1,7 @@
 """Command-line entry point for tt."""
 
+import subprocess
+import sys
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict
@@ -218,6 +220,33 @@ def check() -> None:
         typer.echo("warnings: none")
     if any(pair["status"] == "fail" for pair in pairs):
         raise typer.Exit(1)
+
+
+@app.command()
+def dashboard() -> None:
+    """Open the local Streamlit chartbook."""
+    root = _repo_root()
+    script = Path(__file__).with_name("dashboard") / "app.py"
+    typer.echo("Chartbook: open http://localhost:8501 in your browser. Press Ctrl+C to stop.")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "streamlit",
+            "run",
+            str(script),
+            "--server.address",
+            "localhost",
+            "--server.port",
+            "8501",
+            "--server.headless",
+            "true",
+            "--browser.gatherUsageStats",
+            "false",
+        ],
+        cwd=root,
+    )
+    raise typer.Exit(result.returncode)
 
 
 def main() -> None:
