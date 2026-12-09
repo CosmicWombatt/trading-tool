@@ -1,6 +1,7 @@
 """Validate hypothesis family files and enforce their registry locks."""
 
 import hashlib
+import math
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -14,8 +15,8 @@ from yaml.nodes import MappingNode
 from tt.config import ConfigError, _ConfigFile, _ConfigLoader
 from tt.registry import Registry
 
-_FAMILY_ID = re.compile(r"F\d{4}")
-_SIGNAL = re.compile(r"[a-z0-9_.]+@\d+")
+_FAMILY_ID = re.compile(r"F[0-9]{4}")
+_SIGNAL = re.compile(r"[a-z0-9_.]+@[0-9]+")
 _CLAIM_TYPES = {"event", "timing_window", "state_filter", "strategy", "scenario_record"}
 _TIMEFRAMES = {"1d", "1w", "1M"}
 _REQUIRED_FIELDS = {
@@ -146,6 +147,13 @@ def _variants(file: _ConfigFile) -> tuple[Variant, ...]:
     return tuple(variants)
 
 
+def _finite(file: _ConfigFile, value: object, key: str) -> float:
+    number = file.number(value, key)
+    if not math.isfinite(number):
+        raise file.error(key, "expected a finite number")
+    return number
+
+
 def _mapping_with_kind(file: _ConfigFile, key: str) -> dict[object, object]:
     data = file.expect(file.data.get(key), dict, key)
     file.string(data.get("kind"), f"{key}.kind")
@@ -157,10 +165,10 @@ def _evidence_required(file: _ConfigFile) -> dict[str, float | int]:
     data = file.mapping(file.data.get(key), key)
     required = {"q_value_max", "effect_ci_excludes", "min_independent_events"}
     _check_keys(file, data, f"{key}.", required)
-    q_value_max = file.number(data["q_value_max"], f"{key}.q_value_max")
+    q_value_max = _finite(file, data["q_value_max"], f"{key}.q_value_max")
     if not 0 < q_value_max <= 1:
         raise file.error(f"{key}.q_value_max", "must be in (0, 1]")
-    effect_ci_excludes = file.number(data["effect_ci_excludes"], f"{key}.effect_ci_excludes")
+    effect_ci_excludes = _finite(file, data["effect_ci_excludes"], f"{key}.effect_ci_excludes")
     min_events = file.positive_int(data["min_independent_events"], f"{key}.min_independent_events")
     return {
         "q_value_max": q_value_max,
@@ -184,7 +192,7 @@ def _validate_family(file: _ConfigFile) -> Family:
     signal = file.string(data["signal"], "signal")
     if not _SIGNAL.fullmatch(signal):
         raise file.error("signal", "expected a lowercase signal name followed by @ and a version")
-    minimum_effect = file.number(data["minimum_worthwhile_effect"], "minimum_worthwhile_effect")
+    minimum_effect = _finite(file, data["minimum_worthwhile_effect"], "minimum_worthwhile_effect")
     if not minimum_effect > 0:
         raise file.error("minimum_worthwhile_effect", "must be positive")
     supersedes = None

@@ -66,6 +66,14 @@ def test_load_family(family_file: Path) -> None:
         ("effect_ci_excludes: 0", "effect_ci_excludes: true", "effect_ci_excludes"),
         ("min_independent_events: 20", "min_independent_events: true", "min_independent_events"),
         ("registered_at: 2026-12-10", "registered_at: 2026-12-10T12:00:00Z", "registered_at"),
+        ("effect_ci_excludes: 0", "effect_ci_excludes: .nan", "effect_ci_excludes"),
+        ("q_value_max: 0.10", "q_value_max: .nan", "q_value_max"),
+        (
+            "minimum_worthwhile_effect: 0.10",
+            "minimum_worthwhile_effect: .inf",
+            "minimum_worthwhile_effect",
+        ),
+        ("signal: donalt.range_reclaim@1", "signal: donalt.range_reclaim@\u0661", "signal"),
     ],
 )
 def test_invalid_family(family_file: Path, old: str, new: str, key: str) -> None:
