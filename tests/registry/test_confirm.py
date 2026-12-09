@@ -287,6 +287,42 @@ def test_interrupted_confirmation_finishes_without_preflight_or_runs(
         assert conn.execute("SELECT count(*) FROM runs WHERE mode = 'confirm'").fetchone() == (0,)
 
 
+def test_finishing_marks_runs_left_running_as_errors(
+    registry: Registry, run_repo: Path, ready: list[Attempt]
+) -> None:
+    _open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=now)
+    with registry._connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO runs SELECT * REPLACE (
+                'killed' AS attempt_id, 'confirm' AS mode, DATE '2022-01-01' AS start,
+                DATE '2025-12-31' AS "end", 'running' AS status, 'owner' AS initiator,
+                NULL AS finished_at, NULL AS error, NULL AS replay_of
+            ) FROM runs WHERE attempt_id = ?
+            """,
+            [ready[0].attempt_id],
+        )
+
+    result = confirmation.confirm(registry, run_repo, run_repo / "data", "F0003", "F0003", now=now)
+    assert [(a.attempt_id, a.status) for a in result.attempts] == [("killed", "error")]
+    with registry._connection() as conn:
+        assert conn.execute(
+            "SELECT status, error, finished_at FROM runs WHERE attempt_id = 'killed'"
+        ).fetchone() == ("error", "Interrupted: the process stopped before the run finished", NOW)
+
+
+def test_settings_failure_does_not_open_the_holdout(
+    registry: Registry, run_repo: Path, ready: list[Attempt], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(_root: Path) -> None:
+        raise RuntimeError("settings unreadable")
+
+    monkeypatch.setattr(confirmation, "load_settings", broken)
+    with pytest.raises(RuntimeError, match="settings unreadable"):
+        confirmation.confirm(registry, run_repo, run_repo / "data", "F0003", "F0003", now=now)
+    assert holdout_events(registry) == []
+
+
 def test_confirm_grant_cannot_open_access_after_completion(
     registry: Registry, run_repo: Path, ready: list[Attempt], monkeypatch: pytest.MonkeyPatch
 ) -> None:

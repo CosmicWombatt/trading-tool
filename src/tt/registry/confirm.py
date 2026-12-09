@@ -259,21 +259,35 @@ def confirm(
         if typed != family_id:
             raise ConfirmError(f"The typed confirmation must exactly match {family_id}")
 
+        # Read everything the runs need before the holdout opens, so a failure here uses nothing.
+        holdout = load_holdout_settings() if not opened else None
+        seed = load_settings(repo_root).seed if not opened else 0
+        with registry._connection() as conn:
+            variants = _locked_variant_ids(conn, family_id)
+
         grant = None
         try:
-            holdout = load_holdout_settings() if not opened else None
             if holdout is not None:
                 grant = _open_holdout(
                     registry, repo_root, family_id, typed, initiator="owner", now=now
                 )
 
-            with registry._connection() as conn:
-                variants = _locked_variant_ids(conn, family_id)
-                attempts = _stored_confirm_attempts(conn, family_id) if opened else []
+            attempts = []
+            if opened:
+                with registry._connection() as conn:
+                    # A run still marked running belongs to a process that was killed.
+                    conn.execute(
+                        """
+                        UPDATE runs SET status = 'error', finished_at = ?,
+                            error = 'Interrupted: the process stopped before the run finished'
+                        WHERE family_id = ? AND mode = 'confirm' AND status = 'running'
+                        """,
+                        [now(), family_id],
+                    )
+                    attempts = _stored_confirm_attempts(conn, family_id)
 
             if holdout is not None:
                 assert grant is not None
-                seed = load_settings(repo_root).seed
                 start, end = holdout.holdout_start, holdout.holdout_end
                 for variant_id in variants:
                     try:
