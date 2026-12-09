@@ -1,6 +1,6 @@
 # Trading Tool — Product Requirements
 
-Status: v0.3.2, 2026-11-30 (Phase 1b.2 timing rules in §8; Phase 1b split into milestones; v0.3 revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
+Status: v0.3.3, 2026-12-09 (Phase 2 split into milestones; Phase 1b.2 timing rules in §8; Phase 1b split into milestones; v0.3 revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
 
 ## 1. Purpose
 
@@ -199,6 +199,28 @@ Done when:
 - [ ] Each claim type's comparator is implemented with a hand-checked example.
 - [ ] Every run, failed or repeated, is in the registry and replays to the same result.
 
+Phase 2 is delivered as four milestones, each its own branch and pull request. Phase 2 is done when 2.4 merges and every criterion above holds.
+
+**2.1. Access modes, families and registry.** `DataAccess` `dev` and `confirm` modes and their guards (FR-V1, FR-V2, FR-V4), family YAMLs and locks, `tt families lock`, `tt confirm`, registry tables and run logging (FR-V3, FR-V6), `tt run replay`. Done when:
+
+- [ ] Each mode enforces ARCHITECTURE.md §7.1, with a test for each leak path: forward labels crossing into the holdout, chartbook replay, registry replay, registry reads, project-API notebook access, and the access an MCP caller gets (the MCP server itself is tested again in Phase 5).
+- [ ] A locked family cannot be edited or confirmed twice; `tt confirm` runs only on a locked family, after typed confirmation.
+- [ ] Every attempt, failed or repeated, is a registry row; a run from a dirty working tree is recorded but cannot produce a verdict; `tt run replay` of a test run gives identical metrics.
+
+**2.2. Simulator and fills.** Long/flat simulator, fill rule, costs and 2–3x cost stress, trade records (FR-V8, ARCHITECTURE.md §7.4). Done when:
+
+- [ ] The engine reproduces buy-and-hold returns exactly for each tradable series, including fill timestamps, on frozen fixtures.
+- [ ] Hand-checked fills: a decision on a Friday, before a holiday and at the boundary of a bar; costs at 1x, 2x and 3x; a spot or index fill flagged `synthetic_fill`.
+
+**2.3. Claim-type comparators.** Event, timing window, state filter, strategy and scenario record comparators and their statistics (FR-V5, ARCHITECTURE.md §7.3). Done when:
+
+- [ ] Each claim type's comparator is implemented with a hand-checked example.
+
+**2.4. Verdicts and synthetic checks.** Multiple-testing correction across families, Deflated Sharpe, verdict rules and stages (FR-V6, FR-V7), walk-forward with purging and embargo, `tt dev run`. Done when:
+
+- [ ] On synthetic data, random signals are judged supported at about the nominal rate per claim type, and a planted effect is found.
+- [ ] `tt dev run <family>` runs every variant through the engine, logs each run and writes verdicts; each run replays to the same result.
+
 ### Phase 3 — Three end-to-end examples
 
 Each example produces a saved chart setup, a reproducible replay, and a verdict against its own comparator, through dev and (owner's choice) confirm:
@@ -248,4 +270,5 @@ Each addition starts from a stated question and goes through the same validation
   - The FRED S&P 500, Nasdaq 100 and AUD/USD series have no cross-check and are reported single-source.
   - ALFRED holds no vintages for the S&P 500 (SP500; FRED has about ten years of closes). Owner decision 2026-12-01: each close counts as known from 00:00 New York on the day after the close, flagged estimated; closes are not revised. The other 15 FRED series have ALFRED vintages.
 - BTC cross-check window (owner, 2026-11-30): the first real run (snapshot `be08c789…`) found Bitstamp and Coinbase closes within 0.5% on 92.99% of 4,151 days. The misses are 2015–2017, when the exchanges genuinely traded apart (2017: 61% within). From 2018 the share is 99.69%. The cross-check therefore runs from 2018-01-01 (`curation.yaml` `cross_check.start`); earlier BTC days are single-source.
+- Phase order and Phase 2 split (owner, 2026-12-09): Phase 1c is built before Phase 2. Phase 2 is split into milestones 2.1–2.4 (§7).
 - Resolved 2026-11-29: development and running happen locally on Windows, in WSL (Ubuntu) via VS Code; Codex and Claude Code run there.
