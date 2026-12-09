@@ -85,9 +85,9 @@ Holder-cohort metrics (short- and long-term holder cost basis, cohort SOPR) are 
 
 - FR-C1. Analyst-style charts: native candles (daily, weekly, monthly) per market convention, log scale, indicator overlays, detected levels and patterns.
 - FR-C2. The owner can draw and edit zones, horizontal levels, trendlines, points and time windows on a chart, and save them.
-- FR-C3. A scenario record stores: instrument, native timeframe, data snapshot id, chart anchors (type and time/price coordinates), thesis, one primary and any alternate scenarios, each with invalidation condition, target(s) and expiry, author (owner or AI), created time, and status.
+- FR-C3. A scenario record stores: instrument, native timeframe, data snapshot id, chart anchors (type and time/price coordinates), thesis, one primary and any alternate scenarios, each with invalidation condition, target(s) and expiry, author (owner or AI), created time, chart as-of time, and status.
 - FR-C4. Scenarios resolve automatically from data after their creation time (invalidated, target hit, expired), and the resolution is recorded with the snapshot used.
-- FR-C5. Replay: open any saved scenario at its original snapshot with bars after creation hidden, then step forward bar by bar.
+- FR-C5. Replay: open any saved scenario at its original snapshot with bars after its as-of time hidden, then step forward bar by bar.
 - FR-C6. A scenario can be promoted into a hypothesis family; a set of scenarios of one kind can be scored as a forward record.
 
 ### Signals and playbooks (Phases 3–4)
@@ -272,3 +272,4 @@ Each addition starts from a stated question and goes through the same validation
 - BTC cross-check window (owner, 2026-11-30): the first real run (snapshot `be08c789…`) found Bitstamp and Coinbase closes within 0.5% on 92.99% of 4,151 days. The misses are 2015–2017, when the exchanges genuinely traded apart (2017: 61% within). From 2018 the share is 99.69%. The cross-check therefore runs from 2018-01-01 (`curation.yaml` `cross_check.start`); earlier BTC days are single-source.
 - Phase order and Phase 2 split (owner, 2026-12-09): Phase 1c is built before Phase 2. Phase 2 is split into milestones 2.1–2.4 (§7).
 - Resolved 2026-11-29: development and running happen locally on Windows, in WSL (Ubuntu) via VS Code; Codex and Claude Code run there.
+- Chartbook as-of time (Phase 1c, owner 2026-12-09): every scenario stores a chart as-of time, the moment the chart is cut off at. It defaults to the latest bar; the owner may choose a past date to study history. The chart and replay show only bars published by then (`available_at` at or before the as-of time), so an unfinished bar never shows its final close. As-of times inside the holdout (2022-01-01 to 2025-12-31) are refused, so no scenario is drawn on holdout data; replay of an earlier scenario may step into the holdout for viewing, and scoring rules for that come in Phases 2 and 3.

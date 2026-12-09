@@ -214,6 +214,7 @@ Native candles (1d, 1w, 1M), log or linear scale, overlays from signals and dete
 | scenario_id, created_at, author (`owner`/`ai`) | |
 | instrument, series_id, timeframe | what the chart showed |
 | snapshot_id | data the author was looking at |
+| as_of | UTC time the chart was cut off at: only bars with `available_at <= as_of` were shown. Defaults to the latest bar's `available_at`; may be a past time, but never inside the holdout window (refused on save) |
 | method | e.g. `donalt.range_reclaim`, `severino.elliott`, `camel.cycle_low` |
 | thesis | free text |
 | anchors | list of {anchor_id, type (`zone`, `level`, `trendline`, `point`, `window`), coordinates as (UTC time, price) pairs or time ranges, label} |
@@ -223,7 +224,7 @@ Native candles (1d, 1w, 1M), log or linear scale, overlays from signals and dete
 
 ### 5.3 Resolution and replay
 
-`tt scenarios resolve` evaluates open branches against bars with `bar_start > created_at` from the current snapshot, in `live` mode, and records outcome, resolving bar and snapshot id. Replay loads the scenario's own snapshot, hides bars with `bar_start > created_at`, and reveals one bar per step. Elliott Wave counts and other discretionary calls are scenarios: the platform scores their invalidation and target outcomes against a base rate (§7.3) but does not count waves.
+`tt scenarios resolve` evaluates open branches against bars with `available_at > as_of` from the current snapshot, in `live` mode, and records outcome, resolving bar and snapshot id. Replay loads the scenario's own snapshot through `DataAccess` pinned to that snapshot id, shows only bars with `available_at <= as_of`, and reveals the next bar (in `bar_start` order) per step. Phase 1c replay runs in `live` mode; Phase 2.1 adds the dev-mode guard for replay. Elliott Wave counts and other discretionary calls are scenarios: the platform scores their invalidation and target outcomes against a base rate (§7.3) but does not count waves.
 
 ### 5.4 Drawing persistence (Phase 1c spike)
 
