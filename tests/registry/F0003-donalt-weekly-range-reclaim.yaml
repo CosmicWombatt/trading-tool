@@ -1,0 +1,16 @@
+# config/families/F0003-donalt-weekly-range-reclaim.yaml
+id: F0003
+question: "Does a weekly close back inside a broken range predict continuation to the range high?"
+claim_type: event
+instrument: BTC
+timeframe: 1w
+signal: donalt.range_reclaim@1
+variants:                       # every variant to be evaluated, fixed up front
+  - { id: v1, params: { min_range_weeks: 8,  reclaim_closes: 1 } }
+  - { id: v2, params: { min_range_weeks: 12, reclaim_closes: 2 } }
+outcome: { kind: target_before_invalidation, target: range_high, invalidation: reclaim_bar_low, max_bars: 26 }
+comparator: { kind: matched_random_events, match_on: [trend_state, vol_tercile], draws: 2000 }
+minimum_worthwhile_effect: 0.10      # hit-rate difference
+evidence_required: { q_value_max: 0.10, effect_ci_excludes: 0, min_independent_events: 20 }
+inspiration: "Owner observation of 2023 BTC price action"   # disclosed per PRD §8
+registered_at: 2026-12-10

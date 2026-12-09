@@ -17,6 +17,8 @@ from tt.access import DataAccess
 from tt.config import load_config
 from tt.data_update import fetch_all
 from tt.paths import find_repo_root
+from tt.registry import Registry
+from tt.registry.families import FamilyError, lock_family
 from tt.sources.http import HttpClient, redact_error
 from tt.store import snapshot
 
@@ -24,6 +26,8 @@ from tt.store import snapshot
 app = typer.Typer(pretty_exceptions_show_locals=False)
 data = typer.Typer(help="Fetch, build, check and inspect curated data.")
 app.add_typer(data, name="data")
+families = typer.Typer(help="Manage hypothesis families.")
+app.add_typer(families, name="families")
 
 
 def _show_version(requested: bool) -> None:
@@ -55,6 +59,22 @@ def _repo_root() -> Path:
     except FileNotFoundError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error
+
+
+@families.command()
+def lock(family_id: str) -> None:
+    """Lock a hypothesis family to the exact contents of its YAML file."""
+    root = _repo_root()
+    try:
+        result = lock_family(Registry(root / "data/tt.duckdb"), root, family_id, now())
+    except FamilyError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
+
+    if result.already_locked:
+        typer.echo(f"{result.family_id} is already locked (since {result.locked_at.isoformat()})")
+    else:
+        typer.echo(f"Locked {result.family_id} (sha256 {result.sha256[:12]})")
 
 
 def _print_cross_check(pair: dict, close_pct: float) -> None:
