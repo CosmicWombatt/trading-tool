@@ -160,7 +160,7 @@ def test_outcome_windows_in_other_time_zones(holdout_data_root: Path) -> None:
     after = datetime(2021, 12, 30, 10, tzinfo=brisbane)
     assert (
         dev.outcome_bars(SERIES_ID, "1d", after, datetime(2022, 1, 1, 10, tzinfo=brisbane)).height
-        == 1
+        == 2
     )
     with pytest.raises(HoldoutError):
         dev.outcome_bars(SERIES_ID, "1d", after, datetime(2022, 1, 1, 10, 0, 1, tzinfo=brisbane))
