@@ -16,6 +16,6 @@ Status: Phase 1b.3 built (BTC, gold, silver, ASX 200, macro, positioning and on-
 | `tt data check` | show the quality and cross-check report and coverage for each observation series |
 | `tt data rebuild` | rebuild the snapshot from downloaded files, without the internet |
 
-The first `tt data update` after installing downloads spot gold and silver history from Dukascopy slowly (one file every 20 seconds, so it does not get blocked): expect about 40 minutes. If it stops part-way, run `tt data update` again; it keeps what it already downloaded and carries on.
+The first `tt data update` after installing downloads spot gold and silver history from Dukascopy slowly (one file every 20 seconds), which takes about 40 minutes if Dukascopy does not throttle it. If it stops part-way, run `tt data update` again later; it keeps what it already downloaded and carries on. Dukascopy throttles hard: after a day of heavy downloading it refused every request for more than a day, so leave a gap of a few days before retrying. As of 2026-12-09 the stored Dukascopy history covers gold 2003–2010 and silver 2003–2009 only; GLD, SLV, the COMEX futures and the World Bank monthly prices cover the rest.
 
 Planned: `tt setup` (first-time setup check) and `tt dashboard` (open the dashboard).
