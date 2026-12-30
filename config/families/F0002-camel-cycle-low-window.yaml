@@ -1,0 +1,17 @@
+# config/families/F0002-camel-cycle-low-window.yaml
+id: F0002
+question: "Does the next BTC cycle low fall inside the window given by past cycle lengths more often than the same window catches it from other dates?"
+claim_type: timing_window
+instrument: BTC
+timeframe: 1d
+signal: camel.cycle_low_window@1
+variants:
+  - { id: v1, params: { lower_percentile: 25, upper_percentile: 75, min_past_cycles: 10, max_window_bar: 90 } }
+  - { id: v2, params: { lower_percentile: 15, upper_percentile: 85, min_past_cycles: 10, max_window_bar: 90 } }
+outcome: { kind: turn_in_window, series: BTC.spot.bitstamp, direction: low, detector: cycle.low_15d@1, span: { from_bars: 1, to_bars: 90 }, confirm_within_bars: 15 }
+comparator: { kind: same_window_other_dates, draws: 2000 }
+minimum_worthwhile_effect: 0.10      # difference in capture rate
+evidence_required: { q_value_max: 0.10, effect_ci_excludes: 0, min_independent_events: 20 }
+inspiration: "Camel Finance's published cycle method, not a particular 2022-2025 market move (owner, 2026-12-30)"
+registered_at: 2026-12-30
+start: 2013-01-01

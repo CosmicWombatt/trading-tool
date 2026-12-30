@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from shutil import copytree
+from shutil import copytree, ignore_patterns
 from typing import Literal
 
 import polars as pl
@@ -185,7 +185,11 @@ def evaluation_repo(
         ):
             subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
         (root / ".git/info/exclude").write_text("/data/\n")
-        copytree(Path(__file__).parents[1] / "config", root / "config")
+        copytree(
+            Path(__file__).parents[1] / "config",
+            root / "config",
+            ignore=ignore_patterns("families"),
+        )
         (root / "config/families").mkdir(exist_ok=True)
         for i, claim in enumerate(claims, 1):
             family = make_family(claim, f"F{i:04d}")

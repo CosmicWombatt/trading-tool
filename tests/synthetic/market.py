@@ -149,11 +149,20 @@ def fold(daily: pl.DataFrame, timeframe: str) -> pl.DataFrame:
     )
 
 
-def publish(root: Path, snapshot_id: str, bars: pl.DataFrame, *, mode: str = "dev") -> DataAccess:
+def publish(
+    root: Path,
+    snapshot_id: str,
+    bars: pl.DataFrame,
+    *,
+    mode: str = "dev",
+    observations: pl.DataFrame | None = None,
+) -> DataAccess:
     snapshot = root / "curated" / "snapshots" / snapshot_id
     snapshot.mkdir(parents=True)
     (snapshot / "quality.json").write_text('{"issues":[],"cross_checks":[]}', encoding="utf-8")
     bars.write_parquet(snapshot / "bars.parquet", compression="lz4")
+    if observations is not None:
+        observations.write_parquet(snapshot / "observations.parquet", compression="lz4")
     return DataAccess(mode, root, snapshot_id)
 
 

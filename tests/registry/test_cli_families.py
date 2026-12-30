@@ -1,7 +1,7 @@
 import hashlib
 from datetime import UTC, datetime
 from pathlib import Path
-from shutil import copytree
+from shutil import copytree, ignore_patterns
 
 import pytest
 from typer.testing import CliRunner
@@ -12,7 +12,12 @@ from tt import cli
 def test_cli_lock_family(
     tmp_path: Path, family_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    copytree(Path(__file__).parents[2] / "config", tmp_path / "config", dirs_exist_ok=True)
+    copytree(
+        Path(__file__).parents[2] / "config",
+        tmp_path / "config",
+        ignore=ignore_patterns("families"),
+        dirs_exist_ok=True,
+    )
     nested = tmp_path / "nested"
     nested.mkdir()
     monkeypatch.chdir(nested)

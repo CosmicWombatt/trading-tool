@@ -7,11 +7,11 @@ Personal research and monitoring platform for medium-to-long-term decisions in B
 - Accounts and keys: [SETUP.md](SETUP.md)
 - How AI sessions work on it: [CLAUDE.md](CLAUDE.md), [AGENTS.md](AGENTS.md)
 
-Status: Phase 2 validation engine built (milestones 2.1–2.4: data for BTC, gold, silver, ASX 200, macro, positioning and on-chain; a first chartbook for drawing and replaying scenarios; hypothesis families, locks, the run registry and the one-time holdout confirmation; the trade simulator with costs; the comparison against chance for each claim type; and verdicts corrected for the number of tests tried). No signals are registered yet, so there is nothing to test until Phase 3 adds them. `uv run pytest -m synthetic` checks the engine against simulated markets with known answers and prints the error rates (about 10 minutes). Simulated trading costs are starting assumptions: set your own in `config/settings.yaml` under `costs_bps` (25 means 0.25% per side). Run commands from the repo folder with `uv run` in front, e.g. `uv run tt data update`.
+Status: Phase 3.1 built on the Phase 2 validation engine (milestones 2.1–2.4: data for BTC, gold, silver, ASX 200, macro, positioning and on-chain; a first chartbook for drawing and replaying scenarios; hypothesis families, locks, the run registry and the one-time holdout confirmation; the trade simulator with costs; the comparison against chance for each claim type; and verdicts corrected for the number of tests tried). Three BTC methods can be tested: a cost-basis filter (F0001), a cycle-low window (F0002) and a weekly range reclaim (F0003), e.g. `uv run tt dev run F0001`. `uv run pytest -m synthetic` checks the engine against simulated markets with known answers and prints the error rates (about 10 minutes). Simulated trading costs are starting assumptions: set your own in `config/settings.yaml` under `costs_bps` (25 means 0.25% per side). Run commands from the repo folder with `uv run` in front, e.g. `uv run tt data update`.
 
 | Command | Does |
 | --- | --- |
-| `tt data update` | download new data and publish a fresh snapshot |
+| `tt data update` | download new data and publish a fresh snapshot; add `--verbose` to see each series, file and wait as it happens |
 | `tt data status` | show the live snapshot, its age and whether it is stale |
 | `tt data check` | show the quality and cross-check report and coverage for each observation series |
 | `tt data rebuild` | rebuild the snapshot from downloaded files, without the internet |

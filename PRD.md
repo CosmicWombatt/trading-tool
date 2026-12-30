@@ -1,6 +1,6 @@
 # Trading Tool — Product Requirements
 
-Status: v0.3.7, 2026-12-30 (Phase 2.4 verdict rules in §8; Phase 2.3 comparator rules in §8; Phase 2.2 simulator rules in §8; Phase 2.1 holdout rules in §8; Phase 2 split into milestones; Phase 1b.2 timing rules in §8; Phase 1b split into milestones; v0.3 revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
+Status: v0.3.9, 2026-12-30 (Phase 3.1 evidence thresholds in §8; Phase 3 split into milestones, method definitions in §8; Phase 2.4 verdict rules in §8; Phase 2.3 comparator rules in §8; Phase 2.2 simulator rules in §8; Phase 2.1 holdout rules in §8; Phase 2 split into milestones; Phase 1b.2 timing rules in §8; Phase 1b split into milestones; v0.3 revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
 
 ## 1. Purpose
 
@@ -92,7 +92,7 @@ Holder-cohort metrics (short- and long-term holder cost basis, cohort SOPR) are 
 
 ### Signals and playbooks (Phases 3–4)
 
-- FR-S1. Every mechanical signal implements one interface (ARCHITECTURE.md §6) and declares inputs, parameters, native timeframe, horizon and version.
+- FR-S1. Every mechanical signal implements one interface (ARCHITECTURE.md §6) and declares inputs, parameters, native timeframe and version. The horizon belongs to the question being tested, so the family file declares it.
 - FR-S2. Signals pass an automated look-ahead test.
 - FR-S3. Playbooks, each signal documenting its public source; proprietary formulas are approximated and labelled:
 
@@ -230,6 +230,25 @@ Each example produces a saved chart setup, a reproducible replay, and a verdict 
 - [ ] BTC cost-basis filter (Check style), a state-filter claim, using the actual metric if it passed §4.3, otherwise a separately named substitute.
 - [ ] Minimal dashboard shows the three, their scenarios and verdicts; the owner confirms the workflow fits how he wants to analyse before Phase 4.
 
+Phase 3 is delivered as three milestones, each its own branch and pull request. All three examples use BTC. Phase 3 is done when 3.3 merges and every criterion above holds. The method definitions are in §8.
+
+**3.1. Methods and first verdicts.** The range reclaim and cost-basis signals, the cycle-window signal and the low detector (FR-S1, FR-S2), and the three family files. Done when:
+
+- [x] Each signal and the detector has hand-worked examples and passes the look-ahead test.
+- [x] The synthetic suite, run with the real signals and detector on markets with no effect, stays within the 7% limit of ARCHITECTURE.md §10.
+- [x] `tt dev run` gives a dev verdict for every variant of the three families, and `tt run replay` of each run matches.
+
+**3.2. Charts and scenarios.** Signal overlays and time windows on the chart (FR-C1, FR-C2), scenarios started from a signal with its levels filled in, and `tt scenarios resolve` (FR-C4). Done when:
+
+- [ ] Each example has a saved chart setup that replays the same way every time.
+- [ ] `tt scenarios resolve` marks open scenarios as target hit, invalidated or expired, and records the resolving bar and snapshot.
+- [ ] Signal markers dated 2022–2025 are hidden until the signal's family is confirmed, with a test.
+
+**3.3. Minimal dashboard and owner review.** One page with the three methods, their verdicts, scenarios and data age (FR-M1, FR-M2). Done when:
+
+- [ ] The page shows all three, with anything not `supported` labelled "unvalidated".
+- [ ] The owner has worked through all three and confirms the workflow fits, and has chosen which families, if any, to confirm.
+
 ### Phase 4 — Remaining playbooks, monitoring and alerts
 
 - [ ] Remaining playbook signals and scenario workflows implemented, each with tests.
@@ -301,6 +320,16 @@ Each addition starts from a stated question and goes through the same validation
   - The Deflated Sharpe ratio is reported beside strategy verdicts and is not a requirement, because the correction already counts every variant. It asks whether a strategy's Sharpe ratio is above zero after so many tries, not whether it beats buy-and-hold. The SPA test is dropped for the same reason.
   - State filters: the p-value now comes from many price histories in which the signal cannot predict anything. For a signal built only from price, the direction of each day's move is flipped at random and the signal recomputed. A signal that mixes price with other data (e.g. price against an on-chain cost basis) cannot be recomputed that way, so its states are held fixed, the price history is shuffled in blocks and its p-value is doubled. In the planning prototype (2,000 simulated histories of BTC length, 4 to 26 week forward returns, nominal 5%) false positives for "lower returns follow" fell from 9–17% to 4–5% for states built from price and from 11–19% to 3–5% for states against a cost basis; states unrelated to price fell from 6–11% to 5%. The prototype shuffled blocks of 20 days for every signal; the simulated suite showed that this hid real effects in short signals and let drawdown claims pass too often, so the method above replaced it (ARCHITECTURE.md §7.3). Known limit: a supported drawdown claim for a state may reflect only that falling prices raise volatility; it is a statement about risk, not evidence that returns can be predicted. The synthetic suite's rates replace the prototype's figures. The cost, in the prototype, was less power: a planted effect at 26 weeks was found 41% of the time instead of 53%, and 26% with doubling.
 - Known limits, price data for comparators (found in the 2.3 review): `ASX200.spot.yahoo` has no daily highs and lows from 1992 to 1999 and on 63 days in 2000 (high equals low), so target and invalidation tests there would see closes only; such ASX 200 families should start in 2001 or later. Spot gold and silver comparisons fail with a missing-data error until the Dukascopy history is fully downloaded; GLD, IAU and SLV work.
+- Phase 3 methods (plan and definitions approved by the owner 2026-12-30, before any result was seen). Five variants in total, because each extra one makes passing harder. Changing a definition after a run is a new trial.
+  - Weekly range reclaim (F0003, event): BTC closes a week below the lowest low of the previous 6 or 8 weeks (two variants), then closes a week back above that low within 8 weeks. The target is the highest high of those 6 or 8 weeks, the invalidation is the low of the reclaim week, and the limit is 13 weeks. If BTC breaks down again before reclaiming, the newest range replaces the old one and the 8 weeks start again. This replaces the illustrative settings in the ARCHITECTURE.md §7.2 example, which is updated in 3.1.
+  - Cycle-low window (F0002, timing window): on daily BTC bars, a low is a day whose low is the lowest of the 15 days before and the 15 days after it, so it is known 15 days later. If two days share the same low, the earlier one counts. When a low is confirmed, the window for the next one is the middle half (25th to 75th percentile) or the middle 70% (15th to 85th) of past cycle lengths (two variants). The detector is fixed by this definition, not tuned on a labelled sample as FR-S4 describes for tuned detectors.
+  - Cost-basis filter (F0001, state filter): a weekly BTC close above the realised price, against below it, with the claim that returns over the next 4 weeks are higher (one variant). The realised price is derived exactly from Coin Metrics data (`realised_price_derived`), so it is the actual metric under §4.3. Short-term-holder cost basis has no free history before late 2022 and is not used. A 155-day volume-weighted average price could stand in later, as a separately named approximation in its own family.
+  - Evidence thresholds (owner, 2026-12-30, before the first run). F0001: an effect of at least 5 percentage points of 4-week return and 15 independent cases. F0002: 10 points of capture rate and 20 cases. F0003: 10 points of hit rate and 10 cases. All three: corrected p-value at most 0.10, interval above zero, 2,000 draws, start date 2013-01-01.
+  - Cycle window settings (owner, 2026-12-30): windows start once 10 past cycle lengths are known. The next low is looked for 1 to 90 days after the last one is confirmed, and must itself be confirmed within 15 days. A window reaching past day 90 is cut there, so an unusual one cannot fail a run; the latest window end in dev is day 67.
+- Known limit, few cases in Phase 3 (planning counts on snapshot `f83e1bac`, dev period only, without looking at outcomes; the final code may count slightly differently). Range reclaims: 14 (6 weeks) and 11 (8 weeks), of which at most 13 and 10 can be used, because the first falls before a volatility state exists; overlaps may remove more. So `insufficient_evidence` is the likely verdict. Cycle lows: 60, leaving about 50 windows. Cost basis: 64 of 469 weeks closed below it, nearly all in 2014–15 and 2018–19, giving about 19 separate 4-week periods. Phase 3 proves the workflow; it is not expected to settle these questions.
+- Cycle-low fairness check (planning simulation, 400 random price histories, nominal 5%): windows from the middle half of past cycle lengths, issued at each confirmed low, passed 1.8–3.7% of the time for lows defined by 10, 15 or 20 days each side. The random prices also produced 15-day lows about as often as real BTC, so evenly spaced lows alone are not evidence of a cycle. The middle-70% variant was not simulated then; the next entry covers both with the real code.
+- Phase 3 methods on simulated markets (3.1, real signals and detector, 1,000 runs per case, seed 20261230, nominal 5%, two kinds of market with no effect). Passes by luck: range reclaim 1.7–2.1%, cycle-low window 3.5–5.0%, cost basis 0.5–1.1%, all within the 7% limit. Large planted effects were found 86%, 100% and 87% of the time. Known limits: with no effect present the cycle-low test still shows about +2 points of capture rate on average, so a real effect of that size should be read as nothing; and the cost-basis test is strict, so a failure there is weak evidence against the method.
+- Confirming Phase 3 families: only a family that dev supports is worth confirming, since each question can use the holdout once. By the dev rate, four years would hold only about 5 range reclaims, below F0003's minimum of 10, so it probably cannot be confirmed on the holdout; its evidence would have to come from the forward period. The minimum is not lowered to avoid this (owner, 2026-12-30).
 - Phase order and Phase 2 split (owner, 2026-12-09): Phase 1c is built before Phase 2. Phase 2 is split into milestones 2.1–2.4 (§7).
 - Resolved 2026-11-29: development and running happen locally on Windows, in WSL (Ubuntu) via VS Code; Codex and Claude Code run there.
 - Chartbook as-of time (Phase 1c, owner 2026-12-09): every scenario stores a chart as-of time, the moment the chart is cut off at. It defaults to the latest bar; the owner may choose a past date to study history. The chart and replay show only bars published by then (`available_at` at or before the as-of time), so an unfinished bar never shows its final close. As-of times inside the holdout (2022-01-01 to 2025-12-31) are refused, so no scenario is drawn on holdout data; replay of an earlier scenario may step into the holdout for viewing, and scoring rules for that come in Phases 2 and 3.

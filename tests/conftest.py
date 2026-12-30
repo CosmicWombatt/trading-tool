@@ -3,7 +3,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import count
 from pathlib import Path
-from shutil import copytree
+from shutil import copytree, ignore_patterns
 
 import polars as pl
 import pytest
@@ -32,7 +32,13 @@ def block_network(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatc
 
 @pytest.fixture
 def holdout_data_root(tmp_path: Path) -> Path:
-    copytree(Path(__file__).parents[1] / "config", tmp_path / "config", dirs_exist_ok=True)
+    # Tests write their own families, so the project's real ones stay out.
+    copytree(
+        Path(__file__).parents[1] / "config",
+        tmp_path / "config",
+        ignore=ignore_patterns("families"),
+        dirs_exist_ok=True,
+    )
     data_root = tmp_path / "data"
     _publish_holdout_snapshot(data_root, "S1")
     return data_root

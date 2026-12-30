@@ -1,0 +1,16 @@
+# config/families/F0001-check-cost-basis-filter.yaml
+id: F0001
+question: "Are BTC returns over the next 4 weeks higher after a weekly close above the realised price than after one below it?"
+claim_type: state_filter
+instrument: BTC
+timeframe: 1w
+signal: check.realised_price_filter@1
+variants:
+  - { id: v1, params: {} }
+outcome: { kind: forward_return, series: BTC.spot.bitstamp, direction: higher, max_bars: 4 }
+comparator: { kind: complement_state, draws: 2000 }
+minimum_worthwhile_effect: 0.05      # difference in mean 4-week return
+evidence_required: { q_value_max: 0.10, effect_ci_excludes: 0, min_independent_events: 15 }
+inspiration: "Check's published on-chain work, not a particular 2022-2025 market move (owner, 2026-12-30)"
+registered_at: 2026-12-30
+start: 2013-01-01

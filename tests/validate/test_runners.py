@@ -1,5 +1,7 @@
 from collections.abc import Mapping
-from datetime import UTC, date, datetime
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from math import sin
 from pathlib import Path
 
 import polars as pl
@@ -9,8 +11,10 @@ from test_end_to_end import CLAIMS, SERIES, FixtureSignal, make_family, publish_
 from tt.access import DataAccess
 from tt.config import load_config
 from tt.detect import detector_for
+from tt.registry.families import Variant
 from tt.registry.runs import NoEngineError, RunOutput, runner_for
 from tt.signals import compute_signal, load_inputs, signal_for
+from tt.store.curate import OBSERVATIONS_SCHEMA
 from tt.validate.event import compare_event
 from tt.validate.families import ComparatorError
 from tt.validate.state import compare_states
@@ -63,6 +67,54 @@ def test_runner_matches_direct_comparator(tmp_path, monkeypatch, claim: str) -> 
 
     result = runner_for(family)(access, family, variant, config, start, end, seed)
     assert result == RunOutput(expected.metrics(SERIES), trades)
+
+
+def test_linked_state_doubles_its_p_value(tmp_path, publish) -> None:
+    closes = [100 + 20 * sin(day / 9) + day % 5 for day in range(1461)]
+    access = publish(
+        [
+            (date(2018, 1, 1) + timedelta(days=day), close + 1, close - 1, close)
+            for day, close in enumerate(closes)
+        ],
+        SERIES,
+    )
+    (snapshot,) = {path.parent for path in tmp_path.rglob("bars.parquet")}
+    config = load_config(ROOT)
+    # A cost basis far below, then far above, every price gives alternating eight-week states.
+    weeks = access.bars(SERIES, "1w").sort("bar_end")
+    weeks.with_row_index("week").select(
+        series_id=pl.lit("BTC.onchain.coinmetrics"),
+        field=pl.lit("realised_price_derived"),
+        period_date="label_date",
+        period_end="label_date",
+        vintage="label_date",
+        value=pl.when(pl.col("week") // 8 % 2 == 0).then(1e-6).otherwise(1e12),
+        available_at="available_at",
+        estimated=pl.lit(True),
+        quality=pl.lit("ok"),
+    ).cast(OBSERVATIONS_SCHEMA).write_parquet(snapshot / "observations.parquet")
+    variant = Variant("v1", {})
+    family = replace(
+        make_family("state_filter"),
+        signal="check.realised_price_filter@1",
+        timeframe="1w",
+        variants=(variant,),
+    )
+    signal = signal_for(family, variant, config)
+    states = compute_signal(signal, load_inputs(access, config, signal.spec))
+    assert set(states["value"]) == {True, False}
+    first, until, seed = datetime(2019, 1, 1, tzinfo=UTC), datetime(2022, 1, 1, tzinfo=UTC), 4321
+
+    def compare(price_link: str):
+        return compare_states(
+            access, config, family, states, first, until, seed, price_link=price_link
+        )
+
+    linked, unlinked = compare("linked"), compare("none")
+    assert linked.p_value == min(1.0, 2 * unlinked.p_value) > unlinked.p_value
+    runner = runner_for(family)
+    result = runner(access, family, variant, config, date(2019, 1, 1), date(2021, 12, 31), seed)
+    assert result == RunOutput(linked.metrics(SERIES), ())
 
 
 def test_scenario_record_has_no_runner() -> None:

@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from collections.abc import Mapping
 from dataclasses import FrozenInstanceError, dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -59,8 +61,18 @@ def spec(family: Family) -> SignalSpec:
 
 
 def test_registries_start_empty() -> None:
-    assert SIGNALS == {}
-    assert DETECTORS == {}
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from tt.signals import SIGNALS\n"
+            "assert SIGNALS == {}\n"
+            "from tt.detect import DETECTORS\n"
+            "assert DETECTORS == {}",
+        ],
+        check=True,
+        timeout=30,
+    )
 
 
 def test_spec_is_frozen_and_defaults_to_linked(spec: SignalSpec) -> None:

@@ -33,6 +33,7 @@ from tt.registry.runs import (
     write_verdict,
 )
 from tt.registry.verdicts import dev_pool, write_dev_verdicts
+from tt.signals import SIGNALS
 
 START = DEV_START
 END = date(2021, 12, 31)
@@ -161,7 +162,10 @@ def test_execute_failures(
     registry: Registry,
     run_repo: Path,
     evaluate: Callable[..., Attempt],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.delitem(SIGNALS, "donalt.range_reclaim@1")
+
     def holdout(access, *args) -> RunOutput:
         access.outcome_bars(
             "BTC.spot.test",
