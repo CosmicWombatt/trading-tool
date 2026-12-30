@@ -4,7 +4,7 @@ Date: 2026-12-09. Status: accepted, subject to the owner's browser check in the 
 
 ## Choice
 
-Option 1 of ARCHITECTURE.md §5.4: Streamlit with a plain Plotly chart. The owner drags a box on the chart (Plotly's box select, which Streamlit returns as the box's time and price range). A small form under the chart turns the box into a zone (the box itself) or a level (its middle price), with the prices prefilled and editable before saving. Saved drawings are drawn back on the chart as ordinary Plotly traces.
+Option 1 of ARCHITECTURE.md §5.4: Streamlit with a plain Plotly chart. The owner drags a box on the chart (Plotly's box select, which Streamlit returns as the box's time and price range). A small form under the chart turns the box into a zone (the box itself), a level (its middle price) or, since Phase 3.2, a time window (its dates), with the prices prefilled and editable before saving. Saved drawings are drawn back on the chart as ordinary Plotly traces.
 
 ## Why
 
@@ -14,8 +14,8 @@ Option 1 of ARCHITECTURE.md §5.4: Streamlit with a plain Plotly chart. The owne
 
 ## Limits accepted
 
-- Drawing is select-then-confirm, not freehand: no dragging an existing line to move it. To change a drawing before saving, clear the drawings and draw them again.
-- Trendlines, points and time windows are stored by the scenario record but not yet drawable in the page; they need two clicks or a form and come with Phase 3 when an example needs them. Windows are not drawn on the chart yet.
+- Drawing is select-then-confirm, not freehand: no dragging an existing line to move it. To change a drawing before saving, clear the drawings and draw them again. Drawings filled in from a signal can be edited in a form.
+- Trendlines and points are stored by the scenario record but not yet drawable in the page; they need two clicks or a form and come when a method needs them. Time windows were added in Phase 3.2: drag a box, choose "window", and adjust its dates.
 - On a log price axis Streamlit reports the box's prices in price units, not log10 values (found in Codex's browser smoke test). The page uses them as they are; the owner's browser test confirms it, and the prefilled form shows the prices before saving.
 
 ## Revisit when
