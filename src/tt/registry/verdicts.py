@@ -1,14 +1,18 @@
 """Build separate correction pools and record verdicts from eligible attempts."""
 
+from collections import defaultdict
 from collections.abc import Callable, Iterable
 from datetime import datetime
+from math import isfinite
 from pathlib import Path
+from statistics import variance
 
 from duckdb import DuckDBPyConnection
 
 from tt.registry import Registry
 from tt.registry.families import Family, _check_family, _parse_locked_family, trial_sha256
 from tt.registry.runs import Metric, Verdict, VerdictError, _stored_metrics, write_verdict
+from tt.validate.deflated import deflated_sharpe, expected_max_sharpe
 from tt.validate.verdicts import judge, q_values
 
 type TrialKey = tuple[str, str, str]
@@ -92,16 +96,59 @@ def confirm_pool(conn: DuckDBPyConnection) -> dict[VariantKey, float]:
     return _p_values(conn, attempts)
 
 
+def _strategy_deflated_sharpes(
+    conn: DuckDBPyConnection, attempts: list[str | None]
+) -> dict[str, float | None]:
+    metrics: dict[str, dict[str, float]] = defaultdict(dict)
+    for attempt_id, name, value in conn.execute(
+        """
+        SELECT attempt_id, metric, min(value) FROM metrics
+        WHERE metric IN ('sharpe_daily', 'return_days', 'return_skewness', 'return_kurtosis')
+            AND attempt_id IN (SELECT unnest(?))
+        GROUP BY attempt_id, metric HAVING count(*) = 1
+        """,
+        [[attempt_id for attempt_id in attempts if attempt_id is not None]],
+    ).fetchall():
+        if value is not None and isfinite(value):
+            metrics[attempt_id][name] = value
+
+    sharpes = [values["sharpe_daily"] for values in metrics.values() if "sharpe_daily" in values]
+    trials = len(attempts)
+    if trials > 1 and len(sharpes) < 2:
+        return {}
+    try:
+        spread = variance(sharpes) if trials > 1 else 0.0
+    except OverflowError:
+        # This figure is only reported, so it must never stop a verdict.
+        return {}
+    benchmark = expected_max_sharpe(spread, trials)
+    return {
+        attempt_id: deflated_sharpe(
+            values["sharpe_daily"],
+            benchmark,
+            values["return_days"],
+            values["return_skewness"],
+            values["return_kurtosis"],
+        )
+        for attempt_id, values in metrics.items()
+        if len(values) == 4
+    }
+
+
 def _write_family_verdicts(
     conn: DuckDBPyConnection,
     family: Family,
     stage: str,
     selected: dict[str, tuple[str, float, float]],
+    family_attempts: list[str | None],
     n_tests: int,
     now: Callable[[], datetime],
 ) -> list[Verdict]:
     if not selected:
         return []
+    deflated = (
+        _strategy_deflated_sharpes(conn, family_attempts) if family.claim_type == "strategy" else {}
+    )
     decided_at = now()
     rows = []
     for variant in family.variants:
@@ -149,6 +196,7 @@ def _write_family_verdicts(
                 ci_low=low,
                 ci_high=high,
                 n_independent=n_independent,
+                deflated_sharpe=deflated.get(attempt_id),
                 attempt_id=attempt_id,
                 decided_at=decided_at,
             )
@@ -206,7 +254,10 @@ def write_dev_verdicts(
                     f"{family_id}/{variant_id}"
                 )
             selected[variant_id] = attempt_id, pool[key], adjusted[key]
-        rows = _write_family_verdicts(conn, family, "dev", selected, len(pool), now)
+        family_attempts = [attempt_id for key, attempt_id in latest.items() if key[0] == family_id]
+        rows = _write_family_verdicts(
+            conn, family, "dev", selected, family_attempts, len(pool), now
+        )
         conn.commit()
     return rows
 
@@ -236,7 +287,10 @@ def write_confirm_verdicts(
         for key, attempt_id in attempts.items()
         if key[0] == family_id and attempt_id is not None
     }
-    rows = _write_family_verdicts(conn, family, "confirm", selected, len(pool), now)
+    family_attempts = [attempt_id for key, attempt_id in attempts.items() if key[0] == family_id]
+    rows = _write_family_verdicts(
+        conn, family, "confirm", selected, family_attempts, len(pool), now
+    )
     # Freeze even when every variant failed or was interrupted before it could run.
     conn.execute("INSERT INTO confirm_verdict_batches VALUES (?)", [family_id])
     return rows

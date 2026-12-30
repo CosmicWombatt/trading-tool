@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from tt.registry import Registry
 from tt.registry.confirm import ConfirmError, _open_holdout, confirm, preflight
 from tt.registry.families import FamilyError, check_family, family_sha256, lock_family
 from tt.registry.reads import RegistryReader
-from tt.registry.runs import Attempt, Metric, Runner, RunOutput, VerdictError, replay
+from tt.registry.runs import RUNNERS, Attempt, Metric, Runner, RunOutput, VerdictError, replay
 from tt.registry.verdicts import (
     confirm_pool,
     dev_pool,
@@ -51,6 +52,151 @@ def add_single_variant_family(family_file: Path) -> Path:
     path = family_file.with_name(f"{F2}-single.yaml")
     path.write_text(yaml.safe_dump(data))
     return path
+
+
+def test_strategy_deflated_sharpe_uses_eligible_trials_in_each_mode(
+    registry: Registry,
+    run_repo: Path,
+    family_file: Path,
+    dev_attempt: Callable[..., Attempt],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    add_single_variant_family(family_file)
+    data = yaml.safe_load(family_file.read_text())
+    data.update(
+        claim_type="strategy",
+        timeframe="1d",
+        outcome={"kind": "sharpe_difference", "series": "BTC.spot.test"},
+        comparator={"kind": "buy_and_hold", "draws": 1000},
+    )
+    data["variants"].append({"id": "v3", "params": {}})
+    family_file.write_text(yaml.safe_dump(data))
+    commit_config(run_repo)
+    lock_family(registry, run_repo, F1, NOW)
+
+    def with_sharpe(sharpe: float) -> Runner:
+        def output(*args) -> RunOutput:
+            metrics = runner(0.01)(*args).metrics
+            for name, value in (
+                ("sharpe_daily", sharpe),
+                ("return_skewness", 0),
+                ("return_kurtosis", 3),
+                ("return_days", 100),
+            ):
+                metrics.append(Metric("BTC.spot.test", name, value))
+            return RunOutput(metrics)
+
+        return output
+
+    monkeypatch.setitem(RUNNERS, "strategy", runner(0.01))
+    baseline = dev_attempt("v1", runner=runner(0.01))
+    before = write_dev_verdicts(registry, run_repo, F1, [baseline.attempt_id], now)[0]
+    assert before.deflated_sharpe is None
+
+    v1 = dev_attempt("v1", runner=with_sharpe(0.1))
+    v2 = dev_attempt("v2", runner=with_sharpe(0.3))
+    with registry._connection() as conn:
+        conn.execute(
+            "UPDATE runs SET started_at = ? WHERE attempt_id = ?",
+            [NOW + timedelta(seconds=1), v1.attempt_id],
+        )
+    event = dev_attempt("v1", family_id=F2, runner=with_sharpe(0.9))
+    assert (
+        write_dev_verdicts(registry, run_repo, F2, [event.attempt_id], now)[0].deflated_sharpe
+        is None
+    )
+    ids = [v1.attempt_id, v2.attempt_id]
+    latest = write_dev_verdicts(registry, run_repo, F1, ids[:1], now)[0]
+    # Sample variance 0.02, two trials, benchmark 0.0735045056997513.
+    assert latest.deflated_sharpe == pytest.approx(0.6037132390860354)
+    assert (
+        replace(latest, deflated_sharpe=None, attempt_id=baseline.attempt_id, n_tests=1) == before
+    )
+
+    missing = dev_attempt("v3", runner=runner(0.01))
+    dev = write_dev_verdicts(registry, run_repo, F1, [*ids, missing.attempt_id], now)
+    # The third trial counts towards N despite having no Sharpe.
+    assert [row.deflated_sharpe for row in dev[:2]] == pytest.approx(
+        [0.4189797416616674, 0.9596036428297556]
+    )
+    assert dev[2].deflated_sharpe is None
+
+    def set_dirty(dirty: bool) -> None:
+        with registry._connection() as conn:
+            conn.execute(
+                "UPDATE runs SET git_dirty = ? WHERE attempt_id = ?", [dirty, missing.attempt_id]
+            )
+
+    # So does a trial that only ever ran from a dirty tree.
+    set_dirty(True)
+    dirty = write_dev_verdicts(registry, run_repo, F1, ids, now)
+    assert [row.deflated_sharpe for row in dirty] == [row.deflated_sharpe for row in dev[:2]]
+    set_dirty(False)
+
+    # Another family's confirmed Sharpe must not enter this family's count or spread.
+    lock_family(registry, run_repo, F2, NOW)
+    confirm(registry, run_repo, run_repo / "data", F2, F2, now=now, runner=with_sharpe(0.9))
+
+    def confirm_runner(*args) -> RunOutput:
+        if args[2].id == "v3":
+            return fail(*args)
+        return with_sharpe({"v1": 0.04, "v2": 0.44}[args[2].id])(*args)
+
+    confirmed = confirm(
+        registry, run_repo, run_repo / "data", F1, F1, now=now, runner=confirm_runner
+    )
+    assert [attempt.status for attempt in confirmed.attempts] == ["ok", "ok", "error"]
+    with registry._connection() as conn:
+        conn.begin()
+        rows = write_confirm_verdicts(conn, F1, now)
+        conn.commit()
+    # Sample variance 0.08 and all three locked variants give benchmark 0.24120953690181332.
+    assert [row.deflated_sharpe for row in rows] == pytest.approx(
+        [0.02268492007959878, 0.9705300278174241]
+    )
+    stored = RegistryReader(registry, "live").verdicts(F1)
+    assert sorted(stored.filter(stage="confirm")["deflated_sharpe"].to_list()) == pytest.approx(
+        [0.02268492007959878, 0.9705300278174241]
+    )
+    assert write_dev_verdicts(registry, run_repo, F1, [*ids, missing.attempt_id], now) == dev
+
+    newest = dev_attempt("v2", runner=runner(0.01))
+    with registry._connection() as conn:
+        conn.execute(
+            "UPDATE runs SET started_at = ? WHERE attempt_id = ?",
+            [NOW + timedelta(seconds=2), newest.attempt_id],
+        )
+    rows = write_dev_verdicts(registry, run_repo, F1, [v1.attempt_id], now)
+    assert rows[0].deflated_sharpe is None
+
+
+def test_extreme_sharpes_do_not_block_verdicts(
+    registry: Registry,
+    run_repo: Path,
+    family_file: Path,
+    dev_attempt: Callable[..., Attempt],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = yaml.safe_load(family_file.read_text())
+    data.update(
+        claim_type="strategy",
+        outcome={"kind": "sharpe_difference", "series": "BTC.spot.test"},
+        comparator={"kind": "buy_and_hold", "draws": 1000},
+    )
+    family_file.write_text(yaml.safe_dump(data))
+    commit_config(run_repo)
+
+    def extreme(sharpe: float) -> Runner:
+        return lambda *args: RunOutput(
+            [*runner(0.01)(*args).metrics, Metric("BTC.spot.test", "sharpe_daily", sharpe)]
+        )
+
+    ids = [
+        dev_attempt(variant, runner=extreme(sharpe)).attempt_id
+        for variant, sharpe in (("v1", 1e200), ("v2", -1e200))
+    ]
+    rows = write_dev_verdicts(registry, run_repo, F1, ids, now)
+    assert [row.deflated_sharpe for row in rows] == [None, None]
 
 
 def test_dev_correction_pool(

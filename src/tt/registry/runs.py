@@ -446,6 +446,7 @@ def write_verdict(
     ci_low: float | None = None,
     ci_high: float | None = None,
     n_independent: int | None = None,
+    deflated_sharpe: float | None = None,
 ) -> Verdict:
     if verdict not in ("supported", "not_supported", "insufficient_evidence"):
         raise VerdictError(f"Unknown verdict: {verdict!r}")
@@ -479,8 +480,8 @@ def write_verdict(
     conn.execute(
         """
         INSERT INTO verdicts (family_id, variant_id, stage, verdict, p_value, q_value, n_tests,
-            effect, ci_low, ci_high, n_independent, attempt_id, decided_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            effect, ci_low, ci_high, n_independent, deflated_sharpe, attempt_id, decided_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [
             family_id,
@@ -494,6 +495,7 @@ def write_verdict(
             ci_low,
             ci_high,
             n_independent,
+            deflated_sharpe,
             attempt_id,
             decided_at,
         ],
@@ -510,7 +512,7 @@ def write_verdict(
         ci_low,
         ci_high,
         n_independent,
-        None,
+        deflated_sharpe,
         attempt_id,
         decided_at,
     )

@@ -18,6 +18,7 @@ from tt.registry import confirm as confirmation
 from tt.registry.confirm import ConfirmGrant, _open_holdout
 from tt.registry.reads import RegistryReader
 from tt.registry.runs import Attempt, Runner, RunOutput, replay, write_verdict
+from tt.validate.walkforward import walk_forward_splits
 
 SERIES_ID = "BTC.spot.test"
 H0 = datetime(2022, 1, 1, tzinfo=UTC)
@@ -60,6 +61,24 @@ def test_chartbook_replay_in_dev_stops_before_holdout(holdout_data_root: Path) -
     )
     assert visible["label_date"].to_list() == [date(2021, 12, 30)]
     assert hidden == 0
+
+
+def test_walk_forward_splits_cannot_read_dev_outcomes_past_holdout(
+    holdout_data_root: Path,
+) -> None:
+    dev = DataAccess("dev", holdout_data_root)
+    start = H0 - timedelta(days=2)
+    bars = dev.outcome_bars(SERIES_ID, "1d", start, H0)
+    decisions = bars["bar_start"].to_list()
+    ends = bars["bar_end"].to_list()
+    splits = walk_forward_splits(decisions, ends, start, H0, timedelta())
+    assert splits[0].train == (0,)
+    assert splits[0].test == (1,)
+    assert ends[splits[0].test[0]] == H0
+    assert all(ends[i] <= H0 for split in splits for i in split.train + split.test)
+
+    with pytest.raises(HoldoutError):
+        dev.outcome_bars(SERIES_ID, "1d", start, H0 + timedelta(seconds=1))
 
 
 def test_scenario_resolution_in_live_refuses_holdout_outcomes(
