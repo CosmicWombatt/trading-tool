@@ -243,7 +243,8 @@ def _null_reference(
     assert observed is not None
     anchor = max(1, (start - START) // DAY)
     ratios = [closes[i] / closes[i - 1] for i in range(anchor, len(closes))]
-    block = max(1.0, min(5.0, len(ratios) / 5))
+    mean_block = 5.0 if kind == "forward_return" else 120.0
+    block = max(1.0, min(mean_block, len(ratios) / 5))
     bootstrap = StationaryBootstrap(
         block,  # pyright: ignore[reportArgumentType]
         np.arange(len(ratios)),
@@ -251,10 +252,21 @@ def _null_reference(
     )
     drawn = []
     undefined = 0
-    for (indices,), _ in bootstrap.bootstrap(1000):
+    shuffles = ([ratios[i] for i in indices] for (indices,), _ in bootstrap.bootstrap(1000))
+    if recompute is not None:
+        flip_rng = np.random.default_rng([seed, 1])
+        square = np.exp(2 * mean(np.log(ratios).tolist()))
+        shuffles = (
+            [
+                square / ratio if u < 0.5 else ratio
+                for ratio, u in zip(ratios, flip_rng.random(len(ratios)), strict=True)
+            ]
+            for _ in range(1000)
+        )
+    for drawn_ratios in shuffles:
         path = closes[:anchor]
-        for index in indices:
-            path.append(path[-1] * ratios[index])
+        for ratio in drawn_ratios:
+            path.append(path[-1] * ratio)
         value = effect(path, changes if recompute is None else recompute(path, step))
         if value is None:
             undefined += 1
@@ -563,7 +575,7 @@ def test_state_undefined_null_draws_do_not_remove_observed_interval(
 
     def recompute(bars: pl.DataFrame) -> pl.DataFrame:
         nonlocal undefined
-        if bars["close"][1] < bars["close"][0]:
+        if bars["close"][2] < bars["close"][1]:
             undefined += 1
             return states.with_columns(value=pl.lit(True))
         return states

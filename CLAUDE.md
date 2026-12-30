@@ -76,7 +76,7 @@ Don't use Ultra or ask Codex to spawn subagents. The pull request lists the tier
 
 Commit only after the review passes.
 
-**Before merging.** Run the full local checks (`uv run ruff check`, `uv run pyright`, `uv run pytest`) from a clean environment (`uv sync --frozen`) and paste the summary into the pull request; this replaces CI. Never add `push`, `pull_request` or `schedule` triggers to GitHub Actions workflows. Workflows run only by hand.
+**Before merging.** Run the full local checks (`uv run ruff check`, `uv run pyright`, `uv run pytest`, and `uv run pytest -m synthetic` when anything in the validation engine changed; it takes about 10 minutes) from a clean environment (`uv sync --frozen`) and paste the summary into the pull request; this replaces CI. Never add `push`, `pull_request` or `schedule` triggers to GitHub Actions workflows. Workflows run only by hand.
 
 ## Stack (ARCHITECTURE.md section 2)
 

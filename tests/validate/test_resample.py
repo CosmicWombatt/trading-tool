@@ -1,8 +1,10 @@
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import polars as pl
 import pytest
+from numpy.typing import NDArray
 from polars.testing import assert_frame_equal
 
 from tt.store.curate import BARS_SCHEMA
@@ -35,31 +37,61 @@ def _bars(prices: list[tuple[float, float, float, float]], days: int = 1) -> pl.
     )
 
 
-def test_daily_resample_anchors_first_bar_without_prior_history() -> None:
+def _shuffled(window: pl.DataFrame, prior_close: float, indices: Sequence[int]) -> NDArray:
+    """Chain the window's OHLC ratios in another order, as plain arithmetic."""
+    rows = window.select(OHLC).rows()
+    previous = [prior_close, *(row[3] for row in rows)]
+    out, last = [], prior_close
+    for i in indices:
+        out.append([last * price / previous[i] for price in rows[i]])
+        last = out[-1][3]
+    return np.array(out)
+
+
+def test_block_draw_anchors_first_bar_without_prior_history() -> None:
+    daily = _bars([(close, close, close, close) for close in (100.0, 110.0, 99.0, 108.9)])
+    resampler = DailyResampler(daily, prior_close=None)
+    # Close ratios after the first bar are 1.1, 0.9 and 1.1.
+    assert resampler.closes(np.array([1, 2, 0])) == pytest.approx([100, 90, 99, 108.9])
+    assert resampler.closes(np.arange(3)) == pytest.approx(daily["close"].to_list())
+
+
+def test_block_draw_uses_prior_close_and_samples_every_day() -> None:
+    daily = _bars([(60.0, 60.0, 60.0, 60.0), (75.0, 75.0, 75.0, 75.0)])
+    resampler = DailyResampler(daily, prior_close=50)
+    assert resampler.closes(np.array([1, 0])) == pytest.approx([62.5, 75])
+
+
+def test_flipped_days_mirror_around_the_average_move() -> None:
     daily = _bars(
-        [
-            (98.0, 101.0, 97.0, 100.0),
-            (101.0, 112.0, 98.0, 110.0),
-            (109.0, 111.0, 98.0, 99.0),
-            (100.0, 109.0, 98.0, 108.9),
-        ]
+        [(98.0, 101.0, 97.0, 100.0), (101.0, 112.0, 98.0, 110.0), (109.0, 111.0, 98.0, 99.0)]
     )
     resampler = DailyResampler(daily, prior_close=None)
-    sampled = resampler.prices(np.array([1, 2, 0]))
+    # Close ratios are 1.1 and 0.9, so a flipped ratio x becomes 0.99 / x.
+    first = resampler.flipped(np.array([True, False]))
+    np.testing.assert_allclose(first[0], [98, 101, 97, 100])
+    np.testing.assert_allclose(first[1], [99 / 1.01, 99 / 0.98, 99 / 1.12, 90])
+    np.testing.assert_allclose(first[2], np.array([109, 111, 98, 99]) * 90 / 110)
+    both = resampler.flipped(np.array([True, True]))
+    assert both[:, 3] == pytest.approx([100, 90, 99])
+    np.testing.assert_allclose(
+        resampler.flipped(np.array([False, False])), daily.select(OHLC).to_numpy()
+    )
 
-    assert sampled[:, 3] == pytest.approx([100, 90, 99, 108.9])
-    assert sampled[0] == pytest.approx([98, 101, 97, 100])
-    assert sampled[-1] == pytest.approx([99.99, 110.88, 97.02, 108.9])
-    np.testing.assert_allclose(resampler.prices(np.arange(3)), daily.select(OHLC).to_numpy())
 
-
-def test_daily_resample_uses_prior_close_and_samples_every_day() -> None:
-    daily = _bars([(51.0, 62.0, 49.0, 60.0), (63.0, 76.0, 57.0, 75.0)])
-    resampler = DailyResampler(daily, prior_close=50)
-    sampled = resampler.prices(np.array([1, 0]))
-
-    np.testing.assert_allclose(sampled, [[52.5, 190 / 3, 47.5, 62.5], [63.75, 77.5, 61.25, 75]])
-    np.testing.assert_allclose(resampler.prices(np.arange(2)), daily.select(OHLC).to_numpy())
+def test_flips_keep_bars_valid_and_every_day_in_place() -> None:
+    rng = np.random.default_rng(3)
+    closes = 100 * np.exp(rng.normal(0, 0.03, 200).cumsum())
+    daily = _bars([(c, c * 1.02, c * 0.97, c) for c in closes.tolist()])
+    resampler = DailyResampler(daily, prior_close=100)
+    draws = list(resampler.flips(50, np.random.default_rng(1)))
+    assert 0.45 < np.mean(draws) < 0.55
+    moves = np.log(closes / np.r_[100, closes[:-1]])
+    for flip in draws:
+        path = resampler.flipped(flip)
+        assert np.all((path[:, 1] >= path[:, 3]) & (path[:, 2] <= path[:, 3]))
+        drawn = np.log(path[:, 3] / np.r_[100, path[:-1, 3]])
+        np.testing.assert_allclose(abs(drawn - moves.mean()), abs(moves - moves.mean()))
 
 
 def test_weekly_resample_keeps_days_before_window_and_calendar() -> None:
@@ -77,9 +109,8 @@ def test_weekly_resample_keeps_days_before_window_and_calendar() -> None:
     indices = np.arange(18)
     indices[[0, 4, 1, 11]] = [4, 0, 11, 1]
     history, window = daily.head(3), daily.slice(3)
-    daily_resampler = DailyResampler(window, prior_close=100)
     family = FamilyResampler(weekly, history, window)
-    rebuilt = family.bars(daily_resampler.prices(indices))
+    rebuilt = family.bars(_shuffled(window, 100, indices.tolist()))
 
     np.testing.assert_allclose(
         rebuilt.select(OHLC).to_numpy(),
@@ -87,10 +118,10 @@ def test_weekly_resample_keeps_days_before_window_and_calendar() -> None:
     )
     assert rebuilt["volume"].null_count() == 3
     assert family.real_bars["volume"].null_count() == 3
-    for draw in (rebuilt, family.bars(daily_resampler.prices(np.arange(18))), family.real_bars):
+    for draw in (rebuilt, family.bars(_shuffled(window, 100, range(18))), family.real_bars):
         assert_frame_equal(draw.select(TIMESTAMPS), weekly.select(TIMESTAMPS))
     assert_frame_equal(
-        family.bars(daily_resampler.prices(np.arange(18))).select(OHLC), weekly.select(OHLC)
+        family.bars(_shuffled(window, 100, range(18))).select(OHLC), weekly.select(OHLC)
     )
 
     bad_weekly = weekly.with_columns(pl.col("high") + 0.01)
@@ -132,10 +163,9 @@ def test_weekly_resample_with_holidays_and_session_hours() -> None:
         schema=BARS_SCHEMA,
     )
     window = daily.slice(2)
-    resampler = DailyResampler(window, prior_close=100)
     family = FamilyResampler(weekly, daily.head(2), window)
     # Window days are sessions 2, 3 | 7 to 11. Reversing them puts 11 and 10 in the first week.
-    rebuilt = family.bars(resampler.prices(np.arange(7)[::-1]))
+    rebuilt = family.bars(_shuffled(window, 100, range(6, -1, -1)))
     np.testing.assert_allclose(
         rebuilt.select(OHLC).to_numpy(), [[100, 112, 88, 100], [100, 110, 90, 100]]
     )

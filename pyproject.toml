@@ -39,8 +39,11 @@ typeCheckingMode = "standard"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not live' --strict-markers"
-markers = ["live: talks to a real source over the network; opt-in with -m live"]
+addopts = "-m 'not live and not synthetic' --strict-markers"
+markers = [
+    "live: talks to a real source over the network; opt-in with -m live",
+    "synthetic: simulated-market comparator checks; opt-in with -m synthetic",
+]
 
 [dependency-groups]
 dev = [

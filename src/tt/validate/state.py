@@ -1,6 +1,6 @@
 """Compare forward outcomes while a signal's state is on and off."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import chain, pairwise
@@ -82,6 +82,12 @@ def _align_states(timestamps: _Times, values: _States, decisions: _Times) -> _St
     return aligned
 
 
+def _mean_block(kind: str) -> float:
+    """Return the mean block in days for states that stay fixed (ARCHITECTURE.md §7.3)."""
+    # Drawdowns depend on volatility, whose slow swings only long blocks preserve.
+    return 5.0 if kind == "forward_return" else 120.0
+
+
 def _null_effects(
     daily: DailyResampler,
     entries: _Indices,
@@ -99,14 +105,17 @@ def _null_effects(
     else:
         paths = None
     effects = []
-    for indices in daily.indices(draws, np.random.default_rng([seed, 1])):
-        if draw_states is None:
-            closes = daily.closes(indices)
-            flags = states
-        else:
-            prices = daily.prices(indices)
-            closes = prices[:, 3]
-            flags = draw_states(prices)
+    rng = np.random.default_rng([seed, 1])
+    paths_and_states: Iterator[tuple[_Values, _States]]
+    if draw_states is None:
+        paths_and_states = (
+            (daily.closes(indices), states)
+            for indices in daily.indices(draws, rng, _mean_block(kind))
+        )
+    else:
+        prices = map(daily.flipped, daily.flips(draws, rng))
+        paths_and_states = ((path[:, 3], draw_states(path)) for path in prices)
+    for closes, flags in paths_and_states:
         on, off = flags == 1, flags == 0
         if not on.any() or not off.any():
             continue

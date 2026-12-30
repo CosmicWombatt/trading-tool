@@ -1,4 +1,4 @@
-"""Stationary resampling of daily price histories on the original bar calendar."""
+"""Price histories a signal cannot predict, on the original bar calendar."""
 
 from collections.abc import Iterator
 
@@ -14,10 +14,11 @@ _OHLC = ("open", "high", "low", "close")
 
 type _Prices = NDArray[np.float64]
 type _Indices = NDArray[np.intp]
+type _Flips = NDArray[np.bool_]
 
 
 class DailyResampler:
-    """Chain sampled daily OHLC ratios from the last close known before resampling."""
+    """Chain redrawn daily price ratios from the last close known before the window."""
 
     def __init__(self, daily: pl.DataFrame, prior_close: float | None) -> None:
         prices = daily.select(_OHLC).to_numpy()
@@ -34,18 +35,20 @@ class DailyResampler:
             self._anchor = prior_close
             previous = np.r_[prior_close, prices[:, 3]][:-1]
             self._ratios = prices / previous[:, None]
+        # A mirrored high comes from the low, and the other way round.
+        average = np.log(self._ratios[:, 3]).mean() if len(self._ratios) else 0.0
+        self._mirrored = np.exp(2 * average) / self._ratios[:, [0, 2, 1, 3]]
 
-    def indices(self, draws: int, rng: Generator) -> Iterator[_Indices]:
-        """Generate the same index sequence for either close-only or OHLC draws."""
+    def indices(self, draws: int, rng: Generator, mean_block: float) -> Iterator[_Indices]:
+        """Draw days in blocks with the given mean length."""
         n = len(self._ratios)
         indices = np.arange(n)
         if not n:
             for _ in range(draws):
                 yield indices
             return
-        # Longer blocks keep the pattern a short signal looks for, so real effects go unfound.
         # arch accepts fractional mean block lengths.
-        block = max(1.0, min(5.0, n / 5))
+        block = max(1.0, min(mean_block, n / 5))
         bootstrap = StationaryBootstrap(block, indices, seed=rng)  # pyright: ignore[reportArgumentType]
         for (sample,), _ in bootstrap.bootstrap(draws):
             yield np.asarray(sample, dtype=np.intp)
@@ -63,13 +66,21 @@ class DailyResampler:
         chain = self._chain(self._ratios[indices, 3])
         return chain[1 - len(self._fixed) :]
 
-    def prices(self, indices: _Indices) -> _Prices:
-        """Return OHLC prices for the same days, including the unresampled anchor if any."""
-        sampled = self._ratios[indices]
-        chain = self._chain(sampled[:, 3])
-        rebuilt = np.empty((len(self._fixed) + len(indices), len(_OHLC)))
+    def flips(self, draws: int, rng: Generator) -> Iterator[_Flips]:
+        """Choose at random which days move the other way."""
+        for _ in range(draws):
+            yield rng.random(len(self._ratios)) < 0.5
+
+    def flipped(self, flip: _Flips) -> _Prices:
+        """Return OHLC prices with the chosen days mirrored around the average daily move.
+
+        Each day keeps the size of its move, so spells of high volatility stay where they were.
+        """
+        ratios = np.where(flip[:, None], self._mirrored, self._ratios)
+        chain = self._chain(ratios[:, 3])
+        rebuilt = np.empty((len(self._fixed) + len(flip), len(_OHLC)))
         rebuilt[: len(self._fixed)] = self._fixed
-        rebuilt[len(self._fixed) :, :3] = chain[:-1, None] * sampled[:, :3]
+        rebuilt[len(self._fixed) :, :3] = chain[:-1, None] * ratios[:, :3]
         rebuilt[len(self._fixed) :, 3] = chain[1:]
         return rebuilt
 
