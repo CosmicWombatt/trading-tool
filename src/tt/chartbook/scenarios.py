@@ -43,6 +43,9 @@ class Invalidation:
     anchor_id: str | None = None
 
 
+type Outcome = Literal["invalidated", "target_hit", "expired"]
+
+
 @dataclass(frozen=True)
 class Branch:
     label: str
@@ -50,7 +53,18 @@ class Branch:
     invalidation: Invalidation
     targets: tuple[Target, ...]
     expiry: datetime
-    status: Literal["open", "invalidated", "target_hit", "expired"] = "open"
+    status: Literal["open"] | Outcome = "open"
+
+
+@dataclass(frozen=True)
+class Resolution:
+    outcome: Outcome
+    timeframe: str
+    bar_start: datetime
+    bar_end: datetime
+    price: float
+    snapshot_id: str
+    resolved_at: datetime
 
 
 @dataclass(frozen=True)
@@ -130,6 +144,18 @@ _SCHEMA = """
         signal_at TIMESTAMPTZ NOT NULL,
         horizon_bars INTEGER,
         confirm_bars INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS scenario_resolutions (
+        scenario_id VARCHAR NOT NULL REFERENCES scenarios (scenario_id),
+        branch_position INTEGER NOT NULL,
+        outcome VARCHAR NOT NULL,
+        timeframe VARCHAR NOT NULL,
+        bar_start TIMESTAMPTZ NOT NULL,
+        bar_end TIMESTAMPTZ NOT NULL,
+        price DOUBLE NOT NULL,
+        snapshot_id VARCHAR NOT NULL,
+        resolved_at TIMESTAMPTZ NOT NULL,
+        PRIMARY KEY (scenario_id, branch_position)
     );
 """
 
@@ -492,6 +518,50 @@ class ScenarioStore:
             if row is None:
                 raise KeyError(scenario_id)
             return _read_scenario(connection, row)
+
+    def record_resolution(
+        self, scenario_id: str, branch_position: int, resolution: Resolution
+    ) -> bool:
+        """Record evidence and status atomically if this branch is still open."""
+        with self._connection() as connection:
+            connection.begin()
+            connection.execute(_SCHEMA)
+            updated = connection.execute(
+                """
+                UPDATE scenario_branches SET status = ?
+                WHERE scenario_id = ? AND branch_position = ? AND status = 'open'
+                RETURNING branch_position
+                """,
+                [resolution.outcome, scenario_id, branch_position],
+            ).fetchone()
+            if updated is None:
+                connection.rollback()
+                return False
+            connection.execute(
+                "INSERT INTO scenario_resolutions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    scenario_id,
+                    branch_position,
+                    resolution.outcome,
+                    resolution.timeframe,
+                    resolution.bar_start,
+                    resolution.bar_end,
+                    resolution.price,
+                    resolution.snapshot_id,
+                    resolution.resolved_at,
+                ],
+            )
+            connection.execute(
+                """
+                UPDATE scenarios SET status = 'resolved' WHERE scenario_id = ?
+                AND NOT EXISTS (
+                    SELECT 1 FROM scenario_branches WHERE scenario_id = ? AND status = 'open'
+                )
+                """,
+                [scenario_id, scenario_id],
+            )
+            connection.commit()
+            return True
 
     def list(self) -> list[Scenario]:
         with self._connection() as connection:
