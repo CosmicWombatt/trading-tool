@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime, time, timedelta
 
 import polars as pl
 
+import tt.playbooks  # noqa: F401
 from tt.access import DataAccess
 from tt.config import Config
 from tt.detect import detector_for

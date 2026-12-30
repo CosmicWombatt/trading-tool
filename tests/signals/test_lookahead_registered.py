@@ -1,10 +1,13 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from random import Random
 from typing import TypedDict
 
 import polars as pl
 import pytest
 
+import tt.playbooks  # noqa: F401
 from tt.config import Config
 from tt.detect import DETECTORS
 from tt.signals import SIGNALS, compute_signal
@@ -31,14 +34,56 @@ class Examples(TypedDict):
     detectors: dict[str, list[DetectorExample]]
 
 
-# Supply input frames in the order returned by load_inputs. Give one example for each set of
-# parameters that changes which bars are used, and both directions for a detector.
-EXAMPLES: Examples = {"signals": {}, "detectors": {}}
+def _weekly_random_walk(seed: int) -> pl.DataFrame:
+    rng = Random(seed)
+    first = datetime(2010, 1, 4, tzinfo=UTC)
+    close = 100.0
+    rows = []
+    for i in range(256):
+        start = first + timedelta(weeks=i)
+        end = start + timedelta(weeks=1)
+        close *= 1 + rng.uniform(-0.1, 0.1)
+        rows.append(
+            {
+                "bar_start": start,
+                "bar_end": end,
+                "label_date": start.date(),
+                "available_at": end + timedelta(minutes=15),
+                "high": close * 1.01,
+                "low": close * 0.99,
+                "close": close,
+            }
+        )
+    return pl.DataFrame(rows)
 
 
-def test_all_registrations_have_examples() -> None:
-    missing_signals = sorted(name for name in SIGNALS if not EXAMPLES["signals"].get(name))
-    missing_detectors = sorted(name for name in DETECTORS if not EXAMPLES["detectors"].get(name))
+@pytest.fixture
+def examples(config: Config) -> Examples:
+    # Supply input frames in the order returned by load_inputs. Give one example for each set of
+    # parameters that changes which bars are used, and both directions for a detector.
+    series = "BTC.spot.bitstamp"
+    bars = _weekly_random_walk(config.settings.seed)
+    return {
+        "signals": {
+            "donalt.range_reclaim@1": [
+                SignalExample(
+                    {"range_weeks": range_weeks, "reclaim_within_weeks": 8},
+                    series,
+                    "1w",
+                    {series: bars},
+                )
+                for range_weeks in (6, 8)
+            ]
+        },
+        "detectors": {},
+    }
+
+
+def test_all_registrations_have_examples(examples: Examples) -> None:
+    assert set(SIGNALS) == {"donalt.range_reclaim@1"}
+    assert set(DETECTORS) == set()
+    missing_signals = sorted(name for name in SIGNALS if not examples["signals"].get(name))
+    missing_detectors = sorted(name for name in DETECTORS if not examples["detectors"].get(name))
     assert not (missing_signals or missing_detectors), (
         f"Missing look-ahead examples for signals {missing_signals} "
         f"or detectors {missing_detectors}"
@@ -46,9 +91,9 @@ def test_all_registrations_have_examples() -> None:
 
 
 @pytest.mark.parametrize("name", sorted(SIGNALS))
-def test_registered_signal_is_causal(name: str, config: Config) -> None:
+def test_registered_signal_is_causal(name: str, config: Config, examples: Examples) -> None:
     factory = SIGNALS[name]
-    for example in EXAMPLES["signals"][name]:
+    for example in examples["signals"][name]:
         signal = factory(example.params, example.outcome_series, example.timeframe)
         assert example.data.keys() == set(signal.spec.inputs)
 
@@ -64,9 +109,9 @@ def test_registered_signal_is_causal(name: str, config: Config) -> None:
 
 
 @pytest.mark.parametrize("name", sorted(DETECTORS))
-def test_registered_detector_is_causal(name: str, config: Config) -> None:
+def test_registered_detector_is_causal(name: str, config: Config, examples: Examples) -> None:
     detector = DETECTORS[name]
-    for example in EXAMPLES["detectors"][name]:
+    for example in examples["detectors"][name]:
         data = {"bars": example.bars}
 
         def compute(
