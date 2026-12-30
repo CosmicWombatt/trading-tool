@@ -3,6 +3,7 @@ from inspect import signature
 from pathlib import Path
 
 import pytest
+from registry.conftest import CONFIRM_VISIBLE_DAILY_BARS
 from registry.conftest import count_runner as count_runner
 from registry.conftest import dev_attempt as dev_attempt
 from registry.conftest import family_file as family_file
@@ -147,6 +148,9 @@ def test_registry_reads_hide_confirm_results(
             )
         assert_hidden(dev, first_id)
         assert_hidden(live, first_id)
+        # Remove the injected row so the real finalization can write its verdict.
+        with registry._connection() as conn:
+            conn.execute("DELETE FROM verdicts WHERE attempt_id = ?", [first_id])
         raise RuntimeError("v2 failed after visibility checks")
 
     result = confirmation.confirm(
@@ -165,7 +169,7 @@ def test_registry_reads_hide_confirm_results(
     assert_hidden(dev, second.attempt_id)
     assert set(live.runs("F0003")["attempt_id"]) == dev_ids | {first.attempt_id, second.attempt_id}
     bars = live.metrics(first.attempt_id).filter(metric="n_bars")
-    assert bars["value"].to_list() == [5.0]
+    assert bars["value"].to_list() == [CONFIRM_VISIBLE_DAILY_BARS]
     assert live.verdicts("F0003")["attempt_id"].to_list() == [first.attempt_id]
 
 

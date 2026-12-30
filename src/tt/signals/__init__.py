@@ -1,6 +1,7 @@
 """Versioned signal resolution, guarded input loading and output validation."""
 
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
@@ -56,7 +57,8 @@ def signal_for(family: Family, variant: Variant, config: Config) -> Signal:
     outcome = family.outcome.get("series")
     if not isinstance(outcome, str) or not outcome:
         raise SignalError(f"{context}: outcome.series must name a series")
-    signal = factory(variant.params, outcome, family.timeframe)
+    # A copy, so a signal that alters its params cannot change the registered family.
+    signal = factory(deepcopy(variant.params), outcome, family.timeframe)
     spec = signal.spec
     if f"{spec.name}@{spec.version}" != name:
         raise SignalError(f"{context}: spec.name@spec.version must match the registration key")

@@ -1,17 +1,26 @@
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
 import yaml
-from registry.conftest import NOW, commit_config
+from registry.conftest import NOW, commit_config, register_stub_signal
 
 from tt.registry import Registry
 from tt.registry.confirm import ConfirmError, _open_holdout, confirm, preflight
 from tt.registry.families import FamilyError, check_family, family_sha256, lock_family
 from tt.registry.reads import RegistryReader
-from tt.registry.runs import RUNNERS, Attempt, Metric, Runner, RunOutput, VerdictError, replay
+from tt.registry.runs import (
+    RUNNERS,
+    Attempt,
+    Metric,
+    Runner,
+    RunOutput,
+    VerdictError,
+    execute,
+    replay,
+)
 from tt.registry.verdicts import (
     confirm_pool,
     dev_pool,
@@ -65,6 +74,7 @@ def test_strategy_deflated_sharpe_uses_eligible_trials_in_each_mode(
     data = yaml.safe_load(family_file.read_text())
     data.update(
         claim_type="strategy",
+        signal="test.strategy@1",
         timeframe="1d",
         outcome={"kind": "sharpe_difference", "series": "BTC.spot.test"},
         comparator={"kind": "buy_and_hold", "draws": 1000},
@@ -73,6 +83,7 @@ def test_strategy_deflated_sharpe_uses_eligible_trials_in_each_mode(
     family_file.write_text(yaml.safe_dump(data))
     commit_config(run_repo)
     lock_family(registry, run_repo, F1, NOW)
+    register_stub_signal(monkeypatch, "test.strategy@1", "score")
 
     def with_sharpe(sharpe: float) -> Runner:
         def output(*args) -> RunOutput:
@@ -146,10 +157,7 @@ def test_strategy_deflated_sharpe_uses_eligible_trials_in_each_mode(
         registry, run_repo, run_repo / "data", F1, F1, now=now, runner=confirm_runner
     )
     assert [attempt.status for attempt in confirmed.attempts] == ["ok", "ok", "error"]
-    with registry._connection() as conn:
-        conn.begin()
-        rows = write_confirm_verdicts(conn, F1, now)
-        conn.commit()
+    rows = confirmed.verdicts
     # Sample variance 0.08 and all three locked variants give benchmark 0.24120953690181332.
     assert [row.deflated_sharpe for row in rows] == pytest.approx(
         [0.02268492007959878, 0.9705300278174241]
@@ -372,10 +380,25 @@ def test_confirm_correction_pool_and_verdicts(
     def first_family(*args) -> RunOutput:
         return broken(*args) if args[2].id == "v2" else runner(0.01)(*args)
 
+    # Open F2 and keep it pending so its trial participates when F1 is confirmed.
+    grant = _open_holdout(registry, run_repo, F2, F2, initiator="owner", now=now)
+    b = execute(
+        registry,
+        run_repo,
+        run_repo / "data",
+        F2,
+        "v1",
+        "confirm",
+        date(2022, 1, 1),
+        date(2025, 12, 31),
+        initiator="owner",
+        now=now,
+        runner=runner(0.04),
+        grant=grant,
+    )
     a = confirm(registry, run_repo, run_repo / "data", F1, F1, now=now, runner=first_family)
-    b = confirm(registry, run_repo, run_repo / "data", F2, F2, now=now, runner=runner(0.04))
     assert [attempt.status for attempt in a.attempts] == ["ok", "error"]
-    assert [attempt.status for attempt in b.attempts] == ["ok"]
+    assert b.status == "ok"
     expected = {(F1, "v1"): 0.01, (F1, "v2"): 1.0, (F2, "v1"): 0.04}
     with registry._connection() as conn:
         assert dev_pool(conn) == dev_before
@@ -386,9 +409,7 @@ def test_confirm_correction_pool_and_verdicts(
 
     with registry._connection() as conn:
         assert confirm_pool(conn) == expected
-        conn.begin()
-        rows = write_confirm_verdicts(conn, F1, now)
-        conn.commit()
+    rows = a.verdicts
     assert len(rows) == 1
     row = rows[0]
     assert (row.variant_id, row.stage, row.p_value, row.n_tests) == ("v1", "confirm", 0.01, 3)
@@ -417,6 +438,7 @@ def test_confirm_verdicts_freeze_an_empty_batch(
         conn.rollback()
         conn.begin()
         assert write_confirm_verdicts(conn, F1, now) == []
+        conn.execute("UPDATE families SET confirmed_at = ? WHERE family_id = ?", [NOW, F1])
         conn.commit()
         conn.begin()
         with pytest.raises(VerdictError, match="already written"):

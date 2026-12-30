@@ -3,7 +3,22 @@
 from dataclasses import dataclass
 from math import isfinite
 
-from tt.registry.runs import Metric
+from tt.engine.simulator import Trade
+
+
+@dataclass(frozen=True)
+class Metric:
+    series: str
+    metric: str
+    value: float
+    ci_low: float | None = None
+    ci_high: float | None = None
+
+
+@dataclass(frozen=True)
+class RunOutput:
+    metrics: list[Metric]
+    trades: tuple[Trade, ...] = ()
 
 
 @dataclass(frozen=True)

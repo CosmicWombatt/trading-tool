@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime, time, timedelta
 from hashlib import sha256
+from itertools import pairwise
 from pathlib import Path
+from statistics import median
 from typing import TYPE_CHECKING
 
 import duckdb
@@ -43,6 +46,26 @@ def _registry_has(db_path: Path, query: str, params: list[str]) -> bool:
         return False
 
 
+def _grant_secret_hash(grant: ConfirmGrant) -> str:
+    """Bind the secret to the checked run metadata and holdout window."""
+    inputs = grant._inputs
+    parts = [grant.secret]
+    if inputs is not None:
+        parts.extend(
+            (
+                inputs.snapshot_id,
+                inputs.git_commit,
+                inputs.config_hash,
+                inputs.holdout.holdout_start.isoformat(),
+                inputs.holdout.holdout_end.isoformat(),
+                inputs.family_sha256,
+                repr(inputs.family),
+                repr(inputs.config),
+            )
+        )
+    return sha256("\0".join(parts).encode()).hexdigest()
+
+
 class DataAccess:
     def __init__(
         self,
@@ -77,7 +100,14 @@ class DataAccess:
         ):
             raise ValueError(f"Invalid snapshot id: {snapshot_id!r}")
 
-        self._settings = load_holdout_settings() if mode != "live" else None
+        if grant is not None and grant._inputs is not None:
+            if snapshot_id is None:
+                snapshot_id = grant._inputs.snapshot_id
+            elif snapshot_id != grant._inputs.snapshot_id:
+                raise HoldoutError("Confirm mode must read the snapshot the grant was opened on")
+            self._settings = grant._inputs.holdout
+        else:
+            self._settings = load_holdout_settings() if mode != "live" else None
 
         pinned_id = snapshot_id
         if pinned_id is None:
@@ -196,7 +226,7 @@ class DataAccess:
                 grant.family_id,
                 grant.grant_id,
                 grant.family_sha256,
-                sha256(grant.secret.encode()).hexdigest(),
+                _grant_secret_hash(grant),
             ],
         ):
             raise HoldoutError("The confirm grant does not match an open holdout event")
@@ -207,6 +237,79 @@ class DataAccess:
             "SELECT 1 FROM families WHERE family_id = ? AND confirmed_at IS NOT NULL",
             [self._family_id],
         )
+
+
+def holdout_gaps(
+    data_root: Path,
+    snapshot_id: str,
+    bar_inputs: Iterable[tuple[str, str]],
+    observation_inputs: Iterable[str],
+) -> list[str]:
+    """Report holdout coverage from identifier and timestamp columns only."""
+    access = DataAccess("dev", data_root, snapshot_id)
+    start, end = access.holdout
+    limits = {"1d": timedelta(days=10), "1w": timedelta(days=14), "1M": timedelta(days=45)}
+    problems = []
+    metadata = pl.scan_parquet(access._path / "bars.parquet", glob=False).select(
+        "series_id", "timeframe", "bar_start", "bar_end"
+    )
+    for series, timeframe in sorted(set(bar_inputs)):
+        spans = (
+            metadata.filter(
+                (pl.col("series_id") == series)
+                & (pl.col("timeframe") == timeframe)
+                & (pl.col("bar_start") < end)
+                & (pl.col("bar_end") > start)
+                & (pl.col("bar_end") <= end)
+                & (pl.col("bar_start") < pl.col("bar_end"))
+            )
+            .select("bar_start", "bar_end")
+            .sort("bar_start")
+            .collect()
+        )
+        label = f"{series} ({timeframe})"
+        if spans.is_empty():
+            problems.append(f"{label} has no complete bars from {start.date()} to {end.date()}")
+            continue
+        covered_until = start
+        for first, last in spans.iter_rows():
+            if first - covered_until > limits[timeframe]:
+                problems.append(f"{label} has a gap from {covered_until.date()} to {first.date()}")
+            covered_until = max(covered_until, last)
+        if end - covered_until > limits[timeframe]:
+            problems.append(f"{label} ends on {covered_until.date()}, before {end.date()}")
+
+    release_series = sorted(set(observation_inputs))
+    if release_series:
+        # A series can go on publishing after one of its fields has stopped.
+        releases = (
+            pl.scan_parquet(access._path / "observations.parquet", glob=False)
+            .select("series_id", "field", "available_at")
+            .filter(pl.col("series_id").is_in(release_series) & (pl.col("available_at") < end))
+            .unique()
+            .sort("available_at")
+            .collect()
+        )
+        for series in release_series:
+            fields = releases.filter(pl.col("series_id") == series)
+            if fields.is_empty():
+                problems.append(f"{series} has no observation available before {start.date()}")
+            for (field,), rows in sorted(fields.partition_by("field", as_dict=True).items()):
+                label = f"{series} ({field})"
+                times: list[datetime] = rows["available_at"].to_list()
+                if times[0] >= start:
+                    problems.append(f"{label} has no observation available before {start.date()}")
+                spacing = (
+                    median((right - left).total_seconds() for left, right in pairwise(times))
+                    if len(times) > 1
+                    else 0.0
+                )
+                max_age = max(timedelta(days=10).total_seconds(), 3 * spacing)
+                if times[-1] < start or (end - times[-1]).total_seconds() > max_age:
+                    problems.append(
+                        f"{label} was last available on {times[-1].date()}, before {end.date()}"
+                    )
+    return problems
 
 
 def access_for(

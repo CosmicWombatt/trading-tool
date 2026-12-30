@@ -19,7 +19,6 @@ from tt.registry.families import (
     trial_sha256,
 )
 from tt.registry.runs import (
-    RUNNERS,
     Attempt,
     Metric,
     ReplayError,
@@ -162,7 +161,6 @@ def test_execute_failures(
     registry: Registry,
     run_repo: Path,
     evaluate: Callable[..., Attempt],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def holdout(access, *args) -> RunOutput:
         access.outcome_bars(
@@ -176,11 +174,10 @@ def test_execute_failures(
     def duplicate(*args) -> RunOutput:
         return RunOutput([Metric("BTC.spot.test", "n_bars", value) for value in (1.0, 2.0)])
 
-    monkeypatch.delitem(RUNNERS, "event", raising=False)
     for runner, missing_live, message in (
         (boom, False, "RuntimeError: boom"),
         (holdout, False, "HoldoutError:"),
-        (None, False, "NoEngineError: No engine for claim type event yet"),
+        (None, False, "SignalError: F0003: unknown signal"),
         (duplicate, False, "ValueError:"),
         (None, True, "FileNotFoundError:"),
     ):

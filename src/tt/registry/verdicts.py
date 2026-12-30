@@ -268,7 +268,7 @@ def write_confirm_verdicts(
     """Freeze one family's confirm verdicts within the caller's transaction."""
     if conn.execute(
         """
-        SELECT 1 FROM confirm_verdict_batches WHERE family_id = ?
+        SELECT 1 FROM families WHERE family_id = ? AND confirmed_at IS NOT NULL
         UNION ALL SELECT 1 FROM verdicts WHERE family_id = ? AND stage = 'confirm'
         LIMIT 1
         """,
@@ -288,9 +288,6 @@ def write_confirm_verdicts(
         if key[0] == family_id and attempt_id is not None
     }
     family_attempts = [attempt_id for key, attempt_id in attempts.items() if key[0] == family_id]
-    rows = _write_family_verdicts(
+    return _write_family_verdicts(
         conn, family, "confirm", selected, family_attempts, len(pool), now
     )
-    # Freeze even when every variant failed or was interrupted before it could run.
-    conn.execute("INSERT INTO confirm_verdict_batches VALUES (?)", [family_id])
-    return rows

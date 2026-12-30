@@ -38,7 +38,13 @@ def trade_config(run_repo: Path) -> Config:
 @pytest.fixture
 def trade_runner(trade_config: Config) -> runs.Runner:
     def run(
-        access: DataAccess, family: Family, variant: Variant, start: date, end: date, seed: int
+        access: DataAccess,
+        family: Family,
+        variant: Variant,
+        config: Config,
+        start: date,
+        end: date,
+        seed: int,
     ) -> runs.RunOutput:
         simulation = buy_and_hold(
             access,
@@ -98,12 +104,13 @@ def test_simulator_trades_round_trip_and_replay(
         access: DataAccess,
         family: Family,
         variant: Variant,
+        config: Config,
         start: date,
         registered_end: date,
         seed: int,
     ) -> runs.RunOutput:
         assert registered_end == END
-        return trade_runner(access, family, variant, start, end, seed)
+        return trade_runner(access, family, variant, config, start, end, seed)
 
     attempt = run_dev_trades(run_comparison)
     assert attempt.status == "ok", attempt.error

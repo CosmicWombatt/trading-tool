@@ -14,20 +14,24 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tt.access import DataAccess, load_holdout_settings
-from tt.config import load_settings
+from tt.config import Config, load_config
 from tt.engine.simulator import Trade
 from tt.registry import Registry
 from tt.registry.families import (
     Family,
     FamilyError,
-    Variant,
-    _parse_locked_family,
     check_family,
     family_path,
     family_sha256,
     trial_sha256,
 )
+from tt.signals import SignalSpec
+from tt.sources.http import redact_error
 from tt.store.snapshot import read_current
+from tt.validate.result import Metric as Metric
+from tt.validate.result import RunOutput as RunOutput
+from tt.validate.runners import Runner as Runner
+from tt.validate.runners import check_registrations, run_comparison
 
 if TYPE_CHECKING:
     from duckdb import DuckDBPyConnection
@@ -37,23 +41,9 @@ if TYPE_CHECKING:
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
-@dataclass(frozen=True)
-class Metric:
-    series: str
-    metric: str
-    value: float
-    ci_low: float | None = None
-    ci_high: float | None = None
-
-
-@dataclass(frozen=True)
-class RunOutput:
-    metrics: list[Metric]
-    trades: tuple[Trade, ...] = ()
-
-
-type Runner = Callable[[DataAccess, Family, Variant, date, date, int], RunOutput]
-RUNNERS: dict[str, Runner] = {}
+RUNNERS: dict[str, Runner] = dict.fromkeys(
+    ("event", "timing_window", "state_filter", "strategy"), run_comparison
+)
 
 
 class NoEngineError(LookupError):
@@ -77,6 +67,7 @@ class Attempt:
     metrics: list[Metric]
     variant_id: str
     trades: tuple[Trade, ...] = ()
+    git_dirty: bool = False
 
 
 @dataclass(frozen=True)
@@ -109,7 +100,14 @@ def runner_for(family: Family) -> Runner:
     try:
         return RUNNERS[family.claim_type]
     except KeyError as error:
+        if family.claim_type == "scenario_record":
+            raise NoEngineError("Scenario records can earn only forward evidence") from error
         raise NoEngineError(f"No engine for claim type {family.claim_type} yet") from error
+
+
+def check_runner(family: Family, config: Config) -> list[SignalSpec]:
+    runner_for(family)
+    return check_registrations(family, config)
 
 
 def new_attempt_id(now: datetime) -> str:
@@ -234,11 +232,6 @@ def execute(
     replay_of: str | None = None,
     grant: ConfirmGrant | None = None,
 ) -> Attempt:
-    family, family_hash, _ = check_family(registry, repo_root, family_id)
-    variant = next((item for item in family.variants if item.id == variant_id), None)
-    if variant is None:
-        raise FamilyError(f"{family_id}: unknown variant {variant_id!r}")
-    trial_hash = trial_sha256(family, variant)
     if initiator not in ("owner", "codex", "ai"):
         raise ValueError(f"Unknown run initiator: {initiator!r}")
     if mode not in ("dev", "confirm"):
@@ -250,6 +243,22 @@ def execute(
             raise PermissionError("Confirm mode is only available to the owner")
     elif grant is not None:
         raise ValueError("A grant is only accepted in confirm mode")
+    pinned = grant._inputs if grant is not None else None
+    if mode == "confirm":
+        if pinned is None:
+            raise ValueError("Confirm execution requires inputs pinned by the grant")
+        if snapshot_id is not None and snapshot_id != pinned.snapshot_id:
+            raise ValueError("Confirm execution must use the snapshot pinned by the grant")
+        snapshot_id = pinned.snapshot_id
+
+    if pinned is None:
+        family, family_hash, _ = check_family(registry, repo_root, family_id)
+    else:
+        family, family_hash = pinned.family, pinned.family_sha256
+    variant = next((item for item in family.variants if item.id == variant_id), None)
+    if variant is None:
+        raise FamilyError(f"{family_id}: unknown variant {variant_id!r}")
+    trial_hash = trial_sha256(family, variant)
     if (
         not isinstance(start, date)
         or not isinstance(end, date)
@@ -258,7 +267,7 @@ def execute(
         or start > end
     ):
         raise ValueError("Run start and end must be calendar dates in chronological order")
-    holdout = load_holdout_settings()
+    holdout = pinned.holdout if pinned is not None else load_holdout_settings()
     if mode == "dev":
         dev_end = holdout.holdout_start - timedelta(days=1)
         if end != dev_end:
@@ -273,7 +282,7 @@ def execute(
     if replay_of is None:
         if seed is not None:
             raise ValueError("Overriding the run seed requires a replay")
-        if snapshot_id is not None and snapshot_id != read_current(data_root):
+        if mode == "dev" and snapshot_id is not None and snapshot_id != read_current(data_root):
             raise ValueError("Pinning a snapshot other than the live snapshot requires a replay")
     elif mode != "dev":
         raise ReplayError("Only dev runs can be replayed")
@@ -353,9 +362,15 @@ def execute(
     dirty = True
     try:
         try:
-            fields["git_commit"], dirty = git_state(repo_root)
-            fields["config_hash"] = config_hash(repo_root)
-            effective_seed = load_settings(repo_root).seed if seed is None else seed
+            if pinned is None:
+                fields["git_commit"], dirty = git_state(repo_root)
+                fields["config_hash"] = config_hash(repo_root)
+                config = load_config(repo_root)
+            else:
+                fields["git_commit"], dirty = pinned.git_commit, False
+                fields["config_hash"] = pinned.config_hash
+                config = pinned.config
+            effective_seed = config.settings.seed if seed is None else seed
             if not -(1 << 63) <= effective_seed < 1 << 63:
                 raise ValueError("Run seed must fit in a signed 64-bit integer")
             fields["seed"] = effective_seed
@@ -389,7 +404,9 @@ def execute(
                     f"Dev run start must match the first daily outcome bar ({expected_start})"
                 )
 
-        output = (runner or runner_for(family))(access, family, variant, start, end, effective_seed)
+        output = (runner or runner_for(family))(
+            access, family, variant, config, start, end, effective_seed
+        )
         metrics, trades = output.metrics, output.trades
         _validate_metrics(metrics)
         finished_at = now()
@@ -417,7 +434,7 @@ def execute(
             )
             conn.commit()
     except BaseException as error:
-        message = f"{type(error).__name__}: {error}"
+        message = redact_error(f"{type(error).__name__}: {error}")
         finished_at = now()
         with registry._connection() as conn:
             conn.execute(
@@ -426,8 +443,8 @@ def execute(
             )
         if not isinstance(error, Exception):
             raise
-        return Attempt(attempt_id, key, "error", message, [], variant_id)
-    return Attempt(attempt_id, key, "ok", None, metrics, variant_id, trades)
+        return Attempt(attempt_id, key, "error", message, [], variant_id, git_dirty=dirty)
+    return Attempt(attempt_id, key, "ok", None, metrics, variant_id, trades, git_dirty=dirty)
 
 
 def write_verdict(
@@ -457,7 +474,8 @@ def write_verdict(
         raise VerdictError("Verdict decision time must be timezone-aware")
     eligible = conn.execute(
         """
-        SELECT r.family_sha256, f.sha256 FROM runs r LEFT JOIN families f USING (family_id)
+        SELECT r.family_sha256, f.sha256, f.confirmed_at
+        FROM runs r LEFT JOIN families f USING (family_id)
         WHERE r.attempt_id = ? AND r.family_id = ? AND r.variant_id = ? AND r.mode = ?
             AND r.status = 'ok' AND NOT r.git_dirty AND r.replay_of IS NULL
         """,
@@ -473,9 +491,14 @@ def write_verdict(
             raise VerdictError(
                 f"Attempt {attempt_id} does not match the locked hash of {family_id}"
             )
-        if conn.execute(
-            "SELECT 1 FROM confirm_verdict_batches WHERE family_id = ?", [family_id]
-        ).fetchone():
+        if (
+            eligible[2] is not None
+            or conn.execute(
+                "SELECT 1 FROM verdicts WHERE family_id = ? AND variant_id = ? "
+                "AND stage = 'confirm'",
+                [family_id, variant_id],
+            ).fetchone()
+        ):
             raise VerdictError(f"Confirm verdicts for {family_id} were already written")
     conn.execute(
         """
@@ -600,7 +623,7 @@ def _stored_confirm_attempts(
 ) -> list[Attempt]:
     rows = conn.execute(
         """
-        SELECT attempt_id, run_key, status, error, variant_id
+        SELECT attempt_id, run_key, status, error, variant_id, git_dirty
         FROM runs WHERE family_id = ? AND mode = 'confirm' AND (? IS NULL OR variant_id = ?)
         ORDER BY started_at, attempt_id
         """,
@@ -615,8 +638,9 @@ def _stored_confirm_attempts(
             _stored_metrics(conn, attempt_id),
             variant,
             _stored_trades(conn, attempt_id),
+            git_dirty=dirty,
         )
-        for attempt_id, key, status, error, variant in rows
+        for attempt_id, key, status, error, variant, dirty in rows
     ]
 
 
@@ -627,12 +651,11 @@ def _record_confirm_error(
     start: date,
     end: date,
     *,
-    seed: int,
     error: BaseException,
     now: Callable[[], datetime],
 ) -> Attempt:
     """Keep an attempt already recorded by execute, or record a failure during setup."""
-    message = f"{type(error).__name__}: {error}"
+    message = redact_error(f"{type(error).__name__}: {error}")
     with registry._connection() as conn:
         existing = _stored_confirm_attempts(conn, grant.family_id, variant_id=variant_id)
         if existing:
@@ -646,13 +669,9 @@ def _record_confirm_error(
                 return replace(attempt, status="error", error=message)
             return attempt
 
-        locked = conn.execute(
-            "SELECT yaml FROM families WHERE family_id = ? AND sha256 = ?",
-            [grant.family_id, grant.family_sha256],
-        ).fetchone()
-        if locked is None:
-            raise FamilyError(f"{grant.family_id}: missing locked YAML for the confirm grant")
-        family = _parse_locked_family(grant.family_id, locked[0])
+        pinned = grant._inputs
+        assert pinned is not None
+        family = pinned.family
         variant = next(item for item in family.variants if item.id == variant_id)
         recorded_at = now()
         attempt_id = new_attempt_id(recorded_at)
@@ -664,7 +683,7 @@ def _record_confirm_error(
                 git_commit, git_dirty, snapshot_id, config_hash, seed, initiator, status,
                 error, started_at, finished_at
             ) VALUES (
-                ?, '', ?, ?, ?, ?, 'confirm', ?, ?, '', TRUE, '', '', ?, 'owner', 'error', ?, ?, ?
+                ?, '', ?, ?, ?, ?, 'confirm', ?, ?, ?, FALSE, ?, ?, ?, 'owner', 'error', ?, ?, ?
             )
             """,
             [
@@ -675,7 +694,10 @@ def _record_confirm_error(
                 trial_sha256(family, variant),
                 start,
                 end,
-                seed,
+                pinned.git_commit,
+                pinned.snapshot_id,
+                pinned.config_hash,
+                pinned.config.settings.seed,
                 message,
                 recorded_at,
                 recorded_at,

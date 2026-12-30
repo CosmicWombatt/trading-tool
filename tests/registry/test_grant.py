@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
-from registry.conftest import commit_config
+from registry.conftest import CONFIRM_VISIBLE_DAILY_BARS, commit_config
 
 from tt.registry import Registry
 from tt.registry.confirm import ConfirmError, ConfirmGrant, _open_holdout
@@ -157,7 +157,7 @@ def test_execute_confirm(
         assert conn.execute(
             "SELECT value FROM metrics WHERE attempt_id = ? AND metric = 'n_bars'",
             [result.attempt_id],
-        ).fetchone() == (5.0,)
+        ).fetchone() == (CONFIRM_VISIBLE_DAILY_BARS,)
 
     forged = replace(grant, grant_id="made-up")
     failure = evaluate("confirm", forged, variant_id="v2")

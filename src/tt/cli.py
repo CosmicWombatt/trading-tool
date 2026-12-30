@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
+from enum import StrEnum
 from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated
@@ -19,10 +20,21 @@ from tt.data_update import fetch_all
 from tt.paths import find_repo_root
 from tt.registry import Registry
 from tt.registry import confirm as confirmation
-from tt.registry.families import FamilyError, lock_family
-from tt.registry.runs import replay
+from tt.registry.families import Family, FamilyError, check_family, lock_family
+from tt.registry.runs import (
+    Attempt,
+    Metric,
+    Verdict,
+    check_runner,
+    dev_start,
+    execute,
+    git_state,
+    replay,
+)
+from tt.registry.verdicts import write_dev_verdicts
 from tt.sources.http import HttpClient, redact_error
 from tt.store import snapshot
+from tt.validate.deflated import deflated_sharpe
 
 # Tracebacks must never print local variables: they can hold revealed credentials.
 app = typer.Typer(pretty_exceptions_show_locals=False)
@@ -32,6 +44,8 @@ families = typer.Typer(help="Manage hypothesis families.")
 app.add_typer(families, name="families")
 run = typer.Typer(help="Inspect and replay evaluation attempts.")
 app.add_typer(run, name="run")
+dev = typer.Typer(help="Run hypothesis families on development data.")
+app.add_typer(dev, name="dev")
 
 
 def _show_version(requested: bool) -> None:
@@ -81,6 +95,163 @@ def lock(family_id: str) -> None:
         typer.echo(f"Locked {result.family_id} (sha256 {result.sha256[:12]})")
 
 
+class Initiator(StrEnum):
+    owner = "owner"
+    codex = "codex"
+    ai = "ai"
+
+
+def _number(value: float | None) -> str:
+    return "unavailable" if value is None else f"{value:.6g}"
+
+
+def _deflated_sharpe_text(verdict: Verdict | None, metrics: dict[str, Metric]) -> str:
+    if verdict is None:
+        return "unavailable without a verdict"
+    if verdict.deflated_sharpe is not None:
+        return _number(verdict.deflated_sharpe)
+    if "sharpe_daily" not in metrics:
+        return "unavailable because the daily Sharpe is undefined"
+    required = ("sharpe_daily", "return_days", "return_skewness", "return_kurtosis")
+    if not all(name in metrics for name in required):
+        return "unavailable because the return statistics are incomplete"
+    sharpe, days, skewness, kurtosis = (metrics[name].value for name in required)
+    if deflated_sharpe(sharpe, 0.0, days, skewness, kurtosis) is None:
+        return "unavailable because the return statistics give no Sharpe variance estimate"
+    return (
+        "unavailable because the spread could not be estimated. "
+        "This needs at least two trials with defined daily Sharpe ratios when there are several."
+    )
+
+
+def _print_attempts(
+    family: Family,
+    attempts: Iterable[Attempt],
+    verdicts: Iterable[Verdict],
+    *,
+    missing_reason: str = "the verdict write failed",
+) -> bool:
+    by_attempt = {verdict.attempt_id: verdict for verdict in verdicts}
+    minimum = int(family.evidence_required["min_independent_events"])
+    missing_verdict = False
+    for attempt in attempts:
+        typer.echo(f"{attempt.variant_id} {attempt.status} (attempt {attempt.attempt_id})")
+        verdict = by_attempt.get(attempt.attempt_id)
+        label = verdict.verdict.replace("_", " ") if verdict else "unavailable"
+        if attempt.status == "ok" and verdict is None:
+            missing_verdict = True
+            reason = (
+                "the run was recorded from a dirty working tree"
+                if attempt.git_dirty
+                else missing_reason
+            )
+            label += f" ({reason})"
+        typer.echo(f"  Verdict: {label}")
+        if attempt.error is not None:
+            typer.echo(f"  {redact_error(attempt.error)}")
+            continue
+
+        metrics = {metric.metric: metric for metric in attempt.metrics}
+        effect = metrics.get("effect")
+        interval = "unavailable"
+        if effect is not None and effect.ci_low is not None and effect.ci_high is not None:
+            interval = f"[{_number(effect.ci_low)}, {_number(effect.ci_high)}]"
+        typer.echo(f"  Effect {_number(effect.value if effect else None)}, 95% interval {interval}")
+        p = metrics.get("p_value")
+        correction = "q unavailable"
+        if verdict is not None:
+            n_tests = verdict.n_tests
+            tests = "test" if n_tests == 1 else "tests"
+            correction = f"q {_number(verdict.q_value)} (corrected for {n_tests} {tests})"
+        typer.echo(f"  p {_number(p.value if p else None)}, {correction}")
+        count = metrics.get("n_independent")
+        typer.echo(f"  Independent cases {int(count.value) if count else 0}, minimum {minimum}")
+        drops = ", ".join(
+            f"{name.removeprefix('cases_').replace('_', ' ')} {int(metric.value)}"
+            for name, metric in metrics.items()
+            if name.startswith("cases_") and name != "cases_used"
+        )
+        typer.echo(f"  Dropped cases: {drops or 'none'}")
+        if family.claim_type == "strategy":
+            typer.echo(f"  Deflated Sharpe: {_deflated_sharpe_text(verdict, metrics)}")
+    return missing_verdict
+
+
+@dev.command("run")
+def dev_run(
+    family_id: str,
+    initiator: Annotated[Initiator, typer.Option()] = Initiator.owner,
+) -> None:
+    """Evaluate all registered variants and write development verdicts."""
+    root = _repo_root()
+    data_root = root / "data"
+    try:
+        registry = Registry(data_root / "tt.duckdb")
+        family, _, _ = check_family(registry, root, family_id)
+        check_runner(family, load_config(root))
+        _, dirty_at_start = git_state(root)
+        attempts = []
+        failed = False
+        # Keep CURRENT stable while execute checks that every attempt uses the live snapshot.
+        with snapshot._snapshot_lock(data_root):
+            access = DataAccess("dev", data_root)
+            start = dev_start(access, family)
+            end = access.holdout[0].date() - timedelta(days=1)
+            for variant in family.variants:
+                try:
+                    attempt = execute(
+                        registry,
+                        root,
+                        data_root,
+                        family.id,
+                        variant.id,
+                        "dev",
+                        start,
+                        end,
+                        initiator=initiator.value,
+                        now=now,
+                        snapshot_id=access.snapshot_id,
+                    )
+                except Exception as error:
+                    typer.echo(
+                        f"{variant.id} error recording the attempt: {redact_error(str(error))}",
+                        err=True,
+                    )
+                    failed = True
+                else:
+                    attempts.append(attempt)
+                    failed |= attempt.status != "ok"
+    except Exception as error:
+        typer.echo(redact_error(str(error)), err=True)
+        raise typer.Exit(1) from error
+
+    verdicts = []
+    successful = [attempt.attempt_id for attempt in attempts if attempt.status == "ok"]
+    missing_reason = "the verdict write failed"
+    try:
+        if dirty_at_start:
+            missing_reason = "the working tree was dirty at the start of the batch"
+            typer.echo(
+                "No verdicts were written because the working tree was dirty at the start.",
+                err=True,
+            )
+        elif git_state(root)[1]:
+            missing_reason = "the working tree was dirty at the end of the batch"
+            typer.echo("No verdicts were written because the working tree is dirty.", err=True)
+        elif not successful:
+            typer.echo("No verdicts were written because no variant succeeded.", err=True)
+        else:
+            verdicts = write_dev_verdicts(registry, root, family.id, successful, now)
+            if not verdicts:
+                typer.echo("No verdicts were written because no run was eligible.", err=True)
+    except Exception as error:
+        typer.echo(f"No verdicts were written: {redact_error(str(error))}", err=True)
+
+    missing = _print_attempts(family, attempts, verdicts, missing_reason=missing_reason)
+    if failed or missing or not verdicts:
+        raise typer.Exit(1)
+
+
 @app.command("confirm")
 def confirm_family(family_id: str) -> None:
     """Run a locked family once on the holdout or finalize an interrupted confirmation."""
@@ -88,12 +259,14 @@ def confirm_family(family_id: str) -> None:
     data_root = root / "data"
     registry = Registry(data_root / "tt.duckdb")
     family = None
+    commit = None
     try:
         pending = confirmation.confirmation_pending(registry, family_id)
         if not pending:
+            commit, _ = git_state(root)
             family = confirmation.preflight(registry, root, family_id)
-    except confirmation.ConfirmError as error:
-        typer.echo(str(error), err=True)
+    except Exception as error:
+        typer.echo(redact_error(str(error)), err=True)
         raise typer.Exit(1) from error
 
     if family is None:
@@ -116,7 +289,9 @@ def confirm_family(family_id: str) -> None:
         raise typer.Exit(1)
 
     try:
-        result = confirmation.confirm(registry, root, data_root, family_id, typed, now=now)
+        result = confirmation.confirm(
+            registry, root, data_root, family_id, typed, now=now, expected_commit=commit
+        )
     except BaseException as error:
         recovery = confirmation.recovery_message(family_id)
         if recovery in getattr(error, "__notes__", ()):
@@ -131,22 +306,18 @@ def confirm_family(family_id: str) -> None:
             typer.echo(recovery, err=True)
         if not isinstance(error, Exception):
             raise
+        if isinstance(error, confirmation.ConfirmFinalizationError):
+            _print_attempts(error.family, error.attempts, [])
         typer.echo(redact_error(str(error)), err=True)
         raise typer.Exit(1) from error
 
-    for attempt in result.attempts:
-        typer.echo(f"{attempt.variant_id} {attempt.status}")
-        if attempt.error is not None:
-            typer.echo(f"  {redact_error(attempt.error)}")
-        for metric in attempt.metrics:
-            typer.echo(f"  {metric.series} {metric.metric} {metric.value}")
+    missing = _print_attempts(result.family, result.attempts, result.verdicts)
 
     for variant_id in result.not_run:
         typer.echo(f"{variant_id} not run (confirmation was interrupted)")
     incomplete = bool(result.not_run) or any(attempt.status != "ok" for attempt in result.attempts)
-    if result.finished_only or incomplete:
-        typer.echo(f"Confirmation for {family_id} is final.")
-    if incomplete:
+    typer.echo(f"Confirmation for {family_id} is final.")
+    if incomplete or missing:
         raise typer.Exit(1)
 
 
@@ -165,7 +336,7 @@ def replay_run(attempt_id: str) -> None:
             now=now,
         )
     except Exception as error:
-        typer.echo(str(error), err=True)
+        typer.echo(redact_error(str(error)), err=True)
         raise typer.Exit(1) from error
 
     label = f"Replayed {result.original_id} as {result.attempt.attempt_id}"

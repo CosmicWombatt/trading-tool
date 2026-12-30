@@ -10,8 +10,16 @@ from polars.testing import assert_frame_equal
 from tt.access import DataAccess
 from tt.config import Config
 from tt.detect import DETECTORS, DetectorError, detector_for
-from tt.registry.families import Family, load_family
-from tt.signals import SIGNALS, SignalError, SignalSpec, compute_signal, load_inputs, signal_for
+from tt.registry.families import Family, Variant, load_family
+from tt.signals import (
+    SIGNALS,
+    Signal,
+    SignalError,
+    SignalSpec,
+    compute_signal,
+    load_inputs,
+    signal_for,
+)
 
 ROOT = Path(__file__).parents[2]
 SERIES = "BTC.spot.bitstamp"
@@ -348,3 +356,21 @@ def test_compute_signal_rejects_malformed_output(
 def test_compute_signal_accepts_empty_typed_output(spec: SignalSpec) -> None:
     frame = pl.DataFrame(schema={"available_at": STAMP, "value": pl.Boolean})
     assert_frame_equal(compute_signal(ExampleSignal(spec, frame), {}), frame, check_exact=True)
+
+
+def test_signal_cannot_change_the_registered_params(
+    family: Family, config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    variant = Variant("v9", {"windows": [1, 2]})
+
+    def build(params: Mapping[object, object], *_: str) -> Signal:
+        assert params == variant.params
+        windows = params["windows"]
+        assert isinstance(windows, list)
+        windows.append(3)
+        raise SignalError("stop after the change")
+
+    monkeypatch.setitem(SIGNALS, family.signal, build)
+    with pytest.raises(SignalError, match="stop after"):
+        signal_for(family, variant, config)
+    assert variant.params == {"windows": [1, 2]}

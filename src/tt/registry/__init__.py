@@ -90,9 +90,7 @@ _SCHEMA = """
         attempt_id VARCHAR NOT NULL,
         decided_at TIMESTAMPTZ NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS confirm_verdict_batches (
-        family_id VARCHAR PRIMARY KEY
-    );
+    DROP TABLE IF EXISTS confirm_verdict_batches;
     CREATE TABLE IF NOT EXISTS forward_record (
         rule VARCHAR NOT NULL,
         recorded_at TIMESTAMPTZ NOT NULL,
