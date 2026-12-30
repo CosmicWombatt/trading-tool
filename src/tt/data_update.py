@@ -67,12 +67,17 @@ def _latest_observation_start(
     return latest.get("realtime_start", latest.get("period_date"))
 
 
+def _count_files(n: int) -> str:
+    return f"{n} file" if n == 1 else f"{n} files"
+
+
 def fetch_all(
     repo_root: Path,
     data_root: Path,
     config: Config,
     client_factory: Callable[[dict[str, float]], HttpClient],
     now: Callable[[], datetime],
+    progress: Callable[[str], None] = lambda _: None,
 ) -> list[FetchOutcome]:
     manifest = Manifest(data_root / "tt.duckdb")
     store = RawStore(data_root)
@@ -85,9 +90,11 @@ def fetch_all(
         for series in instrument.series.values()
     )
     observation_series = ((series, None) for _, series in sorted(config.observations.items()))
+    all_series = list(chain(bar_series, observation_series))
     with ExitStack() as stack:
-        for series, instrument in chain(bar_series, observation_series):
+        for number, (series, instrument) in enumerate(all_series, start=1):
             source = series.source
+            progress(f"[{number}/{len(all_series)}] {series.id} from {source}")
             request_url = source
             n_payloads = 0
             try:
@@ -112,6 +119,7 @@ def fetch_all(
                     if start is None:
                         raise ValueError(f"No history_start configured for {instrument.id}")
                 end = now().date()
+                progress(f"  fetching {start or 'all history'} to {end}")
                 if source not in clients:
                     client = client_factory(min_interval_s(source))
                     stack.callback(client.close)
@@ -124,6 +132,7 @@ def fetch_all(
                     )
                     manifest.record_ok(raw_file, source, series.id, request_url)
                     n_payloads += 1
+                    progress(f"  saved file {n_payloads} ({len(payload.content):,} bytes)")
             except Exception as error:
                 message = redact_error(str(error))
                 if isinstance(error, FetchError):
@@ -132,6 +141,8 @@ def fetch_all(
                         request_url = url
                 manifest.record_error(source, series.id, now(), request_url, message)
                 outcomes.append(FetchOutcome(series.id, False, n_payloads, message))
+                progress(f"  failed after {_count_files(n_payloads)}: {message}")
             else:
                 outcomes.append(FetchOutcome(series.id, True, n_payloads, None))
+                progress(f"  done, {_count_files(n_payloads)}")
     return outcomes

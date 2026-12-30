@@ -468,7 +468,7 @@ A variant whose run failed gets no verdict; it is reported as an error.
 | Command | Does |
 | --- | --- |
 | `tt setup` | checks Python/uv, creates `.env` from template, folders, prints the Task Scheduler command |
-| `tt data update` | fetch, build, check, publish snapshot atomically |
+| `tt data update` | fetch, build, check, publish snapshot atomically; `--verbose` prints each step |
 | `tt data status` | live snapshot id, age, stale flag, last failure |
 | `tt data check` | quality and cross-check report |
 | `tt dashboard` | open the dashboard |

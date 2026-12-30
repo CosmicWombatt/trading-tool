@@ -11,7 +11,7 @@ Status: Phase 3.1 built on the Phase 2 validation engine (milestones 2.1–2.4: 
 
 | Command | Does |
 | --- | --- |
-| `tt data update` | download new data and publish a fresh snapshot |
+| `tt data update` | download new data and publish a fresh snapshot; add `--verbose` to see each series, file and wait as it happens |
 | `tt data status` | show the live snapshot, its age and whether it is stale |
 | `tt data check` | show the quality and cross-check report and coverage for each observation series |
 | `tt data rebuild` | rebuild the snapshot from downloaded files, without the internet |

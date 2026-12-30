@@ -2,11 +2,13 @@
 
 import subprocess
 import sys
+import time
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
+from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated
@@ -63,8 +65,16 @@ def _root(
     """Personal market analysis tools."""
 
 
-def make_client(min_interval_s: dict[str, float]) -> HttpClient:
-    return HttpClient(min_interval_s=min_interval_s)
+def make_client(
+    min_interval_s: dict[str, float], sleep: Callable[[float], None] = time.sleep
+) -> HttpClient:
+    return HttpClient(min_interval_s=min_interval_s, sleep=sleep)
+
+
+def _announced_sleep(seconds: float) -> None:
+    if seconds >= 2:  # shorter waits would only clutter the output
+        typer.echo(f"  waiting {seconds:.0f} seconds before the next request")
+    time.sleep(seconds)
 
 
 def now() -> datetime:
@@ -376,13 +386,25 @@ def _refresh(repo_root: Path, data_root: Path, command: str) -> None:
 
 
 @data.command()
-def update() -> None:
+def update(
+    verbose: Annotated[
+        bool, typer.Option("--verbose", "-v", help="Show each step as it happens.")
+    ] = False,
+) -> None:
     """Fetch configured series and publish a snapshot."""
     repo_root = _repo_root()
     data_root = repo_root / "data"
-    for outcome in fetch_all(repo_root, data_root, load_config(repo_root), make_client, now):
+    config = load_config(repo_root)
+    if verbose:
+        client_factory = partial(make_client, sleep=_announced_sleep)
+        outcomes = fetch_all(repo_root, data_root, config, client_factory, now, typer.echo)
+    else:
+        outcomes = fetch_all(repo_root, data_root, config, make_client, now)
+    for outcome in outcomes:
         if not outcome.ok:
             typer.echo(f"fetch failed: {outcome.series_id}: {outcome.error}")
+    if verbose:
+        typer.echo("building, checking and publishing the snapshot")
     _refresh(repo_root, data_root, command="update")
 
 
