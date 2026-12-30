@@ -6,7 +6,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import cache
-from math import isfinite
 from typing import Literal
 
 import numpy as np
@@ -14,7 +13,8 @@ import polars as pl
 from numpy.typing import NDArray
 
 from tt.access import DataAccess
-from tt.chartbook.scenarios import Anchor, Branch, Invalidation, Scenario, Target
+from tt.chartbook.replay import is_practice, latest_available_at
+from tt.chartbook.scenarios import Branch, Invalidation, Scenario, anchor_price
 from tt.config import Config
 from tt.registry.families import Family
 from tt.validate.event import MIN_POOL_DATES, Cell, MatchedCase, matched_comparison
@@ -78,19 +78,6 @@ class _Candidate:
     levels: _Levels
 
 
-def _anchor_price(
-    reference: Target | Invalidation, anchors: dict[str, Anchor], lower_edge: bool
-) -> float:
-    if reference.anchor_id is None:
-        price = reference.price
-    else:
-        anchor = anchors[reference.anchor_id]
-        price = anchor.price_2 if anchor.type == "zone" and not lower_edge else anchor.price_1
-    if price is None or not isfinite(price) or price <= 0:
-        raise ComparatorError("scenario levels must be finite and above 0")
-    return price
-
-
 def _scenario_levels(scenario: Scenario, branch: Branch) -> _Levels | Literal["unsupported"]:
     anchors = {anchor.anchor_id: anchor for anchor in scenario.anchors}
     references = (*branch.targets, branch.invalidation)
@@ -107,12 +94,15 @@ def _scenario_levels(scenario: Scenario, branch: Branch) -> _Levels | Literal["u
     if rule.timeframe not in ("1d", "1w", "1M"):
         raise ComparatorError(f"unsupported invalidation timeframe {rule.timeframe!r}")
     up = rule.op == "below"
-    return _Levels(
-        rule,
-        up,
-        tuple(_anchor_price(target, anchors, up) for target in branch.targets),
-        _anchor_price(rule, anchors, up),
-    )
+    try:
+        return _Levels(
+            rule,
+            up,
+            tuple(anchor_price(target, anchors, up) for target in branch.targets),
+            anchor_price(rule, anchors, up),
+        )
+    except ValueError as error:
+        raise ComparatorError(str(error)) from error
 
 
 def _hit(
@@ -165,14 +155,12 @@ def compare_scenarios(
         snapshot = open_snapshot(snapshot_id)
         if snapshot.mode != "live" or snapshot.snapshot_id != snapshot_id:
             raise ComparatorError("scenario history requires live access to its own snapshot")
-        latest = snapshot.bars(series.id, family.timeframe)["available_at"].max()
-        return latest if isinstance(latest, datetime) else None
+        return latest_available_at(snapshot.bars(series.id, family.timeframe))
 
     excluded = dict(backdated=0, unsupported=0)
     eligible: list[tuple[Scenario, Branch, _Levels]] = []
     for scenario in ordered:
-        latest = last_available(scenario.snapshot_id)
-        if latest is not None and latest > scenario.as_of:
+        if is_practice(scenario.as_of, last_available(scenario.snapshot_id)):
             excluded["backdated"] += 1
             continue
         branch = next(branch for branch in scenario.branches if branch.is_primary)

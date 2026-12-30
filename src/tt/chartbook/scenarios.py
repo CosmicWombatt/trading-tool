@@ -1,9 +1,11 @@
 """Validate and persist chartbook scenarios and their drawings."""
 
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from math import isfinite
 from pathlib import Path
 from threading import Lock
 from time import sleep
@@ -11,6 +13,7 @@ from typing import Literal
 
 import duckdb
 
+from tt.chartbook.overlays import OverlayChoice
 from tt.chartbook.replay import check_as_of
 
 
@@ -51,6 +54,12 @@ class Branch:
 
 
 @dataclass(frozen=True)
+class ScenarioSignal:
+    choice: OverlayChoice
+    signal_at: datetime
+
+
+@dataclass(frozen=True)
 class Scenario:
     created_at: datetime
     author: Literal["owner", "ai"]
@@ -66,6 +75,7 @@ class Scenario:
     status: str = "open"
     promoted_family: str | None = None
     scenario_id: str | None = None
+    signal: ScenarioSignal | None = None
 
 
 _SCHEMA = """
@@ -111,12 +121,23 @@ _SCHEMA = """
         status VARCHAR NOT NULL,
         PRIMARY KEY (scenario_id, branch_position)
     );
+    CREATE TABLE IF NOT EXISTS scenario_signals (
+        scenario_id VARCHAR PRIMARY KEY REFERENCES scenarios (scenario_id),
+        family_id VARCHAR NOT NULL,
+        variant_id VARCHAR NOT NULL,
+        signal VARCHAR NOT NULL,
+        params JSON NOT NULL,
+        signal_at TIMESTAMPTZ NOT NULL,
+        horizon_bars INTEGER,
+        confirm_bars INTEGER
+    );
 """
 
 _SELECT_SCENARIOS = """
     SELECT scenario_id, created_at, author, instrument, series_id, timeframe,
-           snapshot_id, as_of, method, thesis, status, promoted_family
-    FROM scenarios
+           snapshot_id, as_of, method, thesis, status, promoted_family,
+           family_id, variant_id, signal, params, signal_at, horizon_bars, confirm_bars
+    FROM scenarios LEFT JOIN scenario_signals USING (scenario_id)
 """
 _ID_NUMBER = "CAST(substr(scenario_id, 2) AS BIGINT)"
 
@@ -157,14 +178,36 @@ def _validate_anchor(anchor: Anchor) -> None:
         raise ValueError(f"Unknown anchor type: {anchor.type}")
 
 
-def _validate_reference(reference: Invalidation | Target, label: str, anchor_ids: set[str]) -> None:
+def _validate_reference(
+    reference: Invalidation | Target, label: str, anchors: dict[str, Anchor]
+) -> None:
     if (reference.price is None) == (reference.anchor_id is None):
         raise ValueError(f"{label} requires exactly one of price or anchor_id")
-    if reference.anchor_id is not None and reference.anchor_id not in anchor_ids:
-        raise ValueError(f"{label} references unknown anchor {reference.anchor_id}")
+    if reference.anchor_id is not None:
+        anchor = anchors.get(reference.anchor_id)
+        if anchor is None:
+            raise ValueError(f"{label} references unknown anchor {reference.anchor_id}")
+        if anchor.type in ("window", "trendline"):
+            raise ValueError(f"{label} cannot reference a {anchor.type} drawing")
 
 
-def _validate(scenario: Scenario, holdout_start: date, holdout_end: date) -> None:
+def anchor_price(
+    reference: Target | Invalidation, anchors: dict[str, Anchor], lower_edge: bool
+) -> float:
+    """Resolve a level, using the near target and far invalidation edges for a zone."""
+    if reference.anchor_id is None:
+        price = reference.price
+    else:
+        anchor = anchors[reference.anchor_id]
+        price = anchor.price_2 if anchor.type == "zone" and not lower_edge else anchor.price_1
+    if price is None or not isfinite(price) or price <= 0:
+        raise ValueError("scenario levels must be finite and above 0")
+    return price
+
+
+def _validate(
+    scenario: Scenario, holdout_start: date, holdout_end: date, last_close: float | None
+) -> None:
     if scenario.scenario_id is not None:
         raise ValueError("A new scenario cannot already have a scenario_id")
     check_as_of(scenario.as_of, holdout_start, holdout_end)
@@ -172,16 +215,26 @@ def _validate(scenario: Scenario, holdout_start: date, holdout_end: date) -> Non
     _require_aware(scenario.created_at, "created_at")
     if scenario.created_at.astimezone(UTC) < as_of:
         raise ValueError("created_at must be at or after as_of")
+    if scenario.signal is not None:
+        signal = scenario.signal
+        _require_aware(signal.signal_at, "signal_at")
+        if signal.signal_at > as_of:
+            raise ValueError("signal_at must be at or before as_of")
+        if (signal.choice.series_id, signal.choice.timeframe) != (
+            scenario.series_id,
+            scenario.timeframe,
+        ):
+            raise ValueError("The signal series and timeframe must match the scenario")
 
     if sum(branch.is_primary for branch in scenario.branches) != 1:
         raise ValueError("A scenario requires exactly one primary branch")
 
-    anchor_ids: set[str] = set()
+    anchors: dict[str, Anchor] = {}
     for anchor in scenario.anchors:
-        if anchor.anchor_id in anchor_ids:
+        if anchor.anchor_id in anchors:
             raise ValueError(f"Scenario has duplicate anchor id {anchor.anchor_id}")
         _validate_anchor(anchor)
-        anchor_ids.add(anchor.anchor_id)
+        anchors[anchor.anchor_id] = anchor
 
     for branch in scenario.branches:
         label = f"Branch {branch.label!r}"
@@ -190,9 +243,23 @@ def _validate(scenario: Scenario, holdout_start: date, holdout_end: date) -> Non
             raise ValueError(f"{label} expiry must be after as_of")
         if not branch.targets:
             raise ValueError(f"{label} requires at least one target")
-        _validate_reference(branch.invalidation, f"{label} invalidation", anchor_ids)
+        _validate_reference(branch.invalidation, f"{label} invalidation", anchors)
+        up = branch.invalidation.op == "below"
+        stop = anchor_price(branch.invalidation, anchors, up)
         for target in branch.targets:
-            _validate_reference(target, f"{label} target", anchor_ids)
+            _validate_reference(target, f"{label} target", anchors)
+            price = anchor_price(target, anchors, up)
+            if not (stop < price if up else price < stop):
+                raise ValueError(
+                    f"{label} targets must be on the opposite side of the invalidation"
+                )
+            if last_close is not None and not (
+                stop < last_close < price if up else price < last_close < stop
+            ):
+                raise ValueError(
+                    f"{label} targets and invalidation must be on opposite sides "
+                    "of the last visible close"
+                )
 
 
 def _write_branches(
@@ -237,6 +304,13 @@ def _read_scenario(connection: duckdb.DuckDBPyConnection, row: tuple) -> Scenari
         thesis,
         status,
         promoted_family,
+        family_id,
+        variant_id,
+        signal,
+        params,
+        signal_at,
+        horizon,
+        confirmation,
     ) = row
     anchors = tuple(
         Anchor(
@@ -285,6 +359,21 @@ def _read_scenario(connection: duckdb.DuckDBPyConnection, row: tuple) -> Scenari
             [scenario_id],
         ).fetchall()
     )
+    saved_signal = None
+    if signal is not None:
+        saved_signal = ScenarioSignal(
+            OverlayChoice(
+                family_id,
+                variant_id,
+                signal,
+                json.loads(params),
+                series_id,
+                timeframe,
+                horizon,
+                confirmation,
+            ),
+            signal_at.astimezone(UTC),
+        )
     return Scenario(
         created_at=created_at.astimezone(UTC),
         author=author,
@@ -300,6 +389,7 @@ def _read_scenario(connection: duckdb.DuckDBPyConnection, row: tuple) -> Scenari
         status=status,
         promoted_family=promoted_family,
         scenario_id=scenario_id,
+        signal=saved_signal,
     )
 
 
@@ -325,8 +415,10 @@ class ScenarioStore:
                         yield connection
                     return
 
-    def save(self, scenario: Scenario) -> str:
-        _validate(scenario, self._holdout_start, self._holdout_end)
+    def save(self, scenario: Scenario, *, last_close: float | None = None) -> str:
+        _validate(scenario, self._holdout_start, self._holdout_end, last_close)
+        signal = scenario.signal
+        method = signal.choice.signal if signal is not None else scenario.method
         with self._connection() as connection:
             connection.begin()
             connection.execute(_SCHEMA)
@@ -345,7 +437,7 @@ class ScenarioStore:
                     scenario.timeframe,
                     scenario.snapshot_id,
                     scenario.as_of,
-                    scenario.method,
+                    method,
                     scenario.thesis,
                     scenario.status,
                     scenario.promoted_family,
@@ -367,6 +459,24 @@ class ScenarioStore:
                             anchor.price_2,
                         )
                         for position, anchor in enumerate(scenario.anchors)
+                    ],
+                )
+            if signal is not None:
+                choice = signal.choice
+                params = json.dumps(
+                    choice.params, sort_keys=True, separators=(",", ":"), allow_nan=False
+                )
+                connection.execute(
+                    "INSERT INTO scenario_signals VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        scenario_id,
+                        choice.family_id,
+                        choice.variant_id,
+                        choice.signal,
+                        params,
+                        signal.signal_at,
+                        choice.horizon_bars,
+                        choice.confirm_bars,
                     ],
                 )
             _write_branches(connection, scenario_id, scenario.branches)

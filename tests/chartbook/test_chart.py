@@ -185,7 +185,7 @@ def test_cycle_overlay_and_owner_window(weekly: pl.DataFrame) -> None:
     choice = OverlayChoice("F0002", "v1", "camel.cycle_low_window@1", {}, "", "1d", None, 15)
     method_end = LAST + timedelta(weeks=2)
     owner_end = method_end + timedelta(days=5)
-    low = CycleLow(FIRST, SECOND, 98, AS_OF)
+    low = CycleLow(FIRST, SECOND, 98, AS_OF, LAST)
     point = SignalPoint(AS_OF, LAST, AS_OF, True, (), (LAST, method_end), owner_end)
     overlay = Overlay(choice, (point,), (low,))
     window = Anchor("W1", "window", "Owner window", SECOND, None, owner_end)

@@ -10,7 +10,7 @@ import plotly.graph_objects as go
 import polars as pl
 
 from tt.chartbook.overlays import Overlay
-from tt.chartbook.scenarios import Anchor, Target
+from tt.chartbook.scenarios import Anchor, Scenario, Target
 
 OVERLAY_METHOD_NAMES = {
     "donalt.range_reclaim@1": "range reclaim",
@@ -260,6 +260,21 @@ def build_figure(
         showarrow=False,
     )
     return figure
+
+
+def build_replay_figure(
+    bars: pl.DataFrame, scenario: Scenario, overlay: Overlay | None, *, log_scale: bool
+) -> go.Figure:
+    return build_figure(
+        bars,
+        scenario.anchors,
+        snapshot_id=scenario.snapshot_id,
+        title=f"{scenario.series_id} {scenario.timeframe}",
+        log_scale=log_scale,
+        as_of=scenario.as_of,
+        overlay=overlay,
+        overlay_label=OVERLAY_METHOD_NAMES[overlay.choice.signal] if overlay is not None else None,
+    )
 
 
 def _box_time(value: object) -> datetime:

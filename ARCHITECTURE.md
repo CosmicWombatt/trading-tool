@@ -234,7 +234,7 @@ Future bar dates come from the series' calendar. Each overlay is labelled with i
 | status | per branch `open`, then `invalidated`, `target_hit` or `expired`; the scenario is `open` until every branch has resolved, then `resolved` |
 | promoted_family | family id if promoted |
 
-A target or invalidation may refer to a level, point or zone, never to a window; a new scenario that does so is refused. All of a branch's targets must lie on the opposite side of the price from its invalidation, where the price is the last visible close and zones count by the edges in §7.3. An expiry chosen as a date is stored as the end of that UTC day (00:00 UTC on the next day), so a bar ending then counts.
+A target or invalidation may refer to a level, point or zone. A new scenario that uses a window or trendline as one is refused, because its price is not a fixed number and it could be neither resolved nor scored. All of a branch's targets must lie on the opposite side of the price from its invalidation, where the price is the last visible close and zones count by the edges in §7.3. An expiry chosen as a date is stored as the end of that UTC day (00:00 UTC on the next day), so a bar ending then counts.
 
 **Started from a signal (Phase 3.2).** The page lists the visible signals up to the chart's as-of time. Choosing one fills in the form; the owner can edit everything before saving. If the signal's expiry has passed, the as-of date moves back to the day the signal was issued, which makes the scenario practice (§5.3).
 

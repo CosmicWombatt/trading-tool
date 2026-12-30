@@ -52,6 +52,7 @@ class CycleLow:
     bar_end: datetime
     price: float
     confirmed_at: datetime
+    confirming_bar_start: datetime
 
 
 @dataclass(frozen=True)
@@ -114,9 +115,9 @@ def _cycle_items(
     confirmed = cycle_low_15d(bars, "low").join(locations, on="bar_end", maintain_order="left")
     visible = _visible(access, choice, confirmed.rename({"confirmed_at": "available_at"}))
     lows = tuple(
-        CycleLow(start, end, price, confirmed_at)
-        for start, end, price, confirmed_at in visible.select(
-            "bar_start", "bar_end", "low", "available_at"
+        CycleLow(start, end, price, confirmed_at, confirming_bar_start)
+        for start, end, price, confirmed_at, confirming_bar_start in visible.select(
+            "bar_start", "bar_end", "low", "available_at", "issue_bar_start"
         ).iter_rows()
     )
     # The window signal emits from a suffix of the confirmed turns once it has

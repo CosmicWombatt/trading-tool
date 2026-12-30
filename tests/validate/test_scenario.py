@@ -634,3 +634,20 @@ def test_scenario_matches_slow_reference(
     assert result.n_independent == len(observed)
     assert result.details["observed"] == pytest.approx(mean(observed))
     assert result.details["baseline"] == pytest.approx(mean(baselines))
+
+
+@pytest.mark.parametrize("timeframe", ["1d", "1w"])
+def test_practice_matches_backdated_rule(
+    live_publish: Callable[[Sequence[Row]], DataAccess],
+    timeframe: str,
+) -> None:
+    from tt.chartbook.replay import is_practice, latest_available_at
+
+    snapshot = _snapshot(live_publish)("S1")
+    bars = snapshot.bars(SERIES, timeframe)
+    latest = bars["available_at"].max()
+    assert isinstance(latest, datetime)
+    for own_bars in (bars, bars.clear()):
+        for as_of in (latest - LAG, latest, latest + LAG):
+            expected = any(stamp > as_of for stamp in own_bars["available_at"])
+            assert is_practice(as_of, latest_available_at(own_bars)) == expected

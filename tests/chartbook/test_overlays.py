@@ -306,7 +306,13 @@ def test_cycle_lows_and_window(repo: Path, config: Config) -> None:
     access = publish(repo, cycle_bars(utc("2021-01-01")))
     selected = choice(repo, CYCLE)
     lows = tuple(
-        CycleLow(start, start + timedelta(days=1), 100, start + timedelta(days=16) + DELAY)
+        CycleLow(
+            start,
+            start + timedelta(days=1),
+            100,
+            start + timedelta(days=16) + DELAY,
+            start + timedelta(days=15),
+        )
         for start in map(utc, ("2021-01-21", "2021-02-20", "2021-04-01"))
     )
     assert build_overlay(access, config, selected, NOW) == Overlay(
