@@ -56,7 +56,7 @@ def trade_runner(trade_config: Config) -> runs.Runner:
 
 @pytest.fixture
 def run_dev_trades(registry: Registry, run_repo: Path) -> Callable[..., runs.Attempt]:
-    def run(runner: runs.Runner, end: date = END) -> runs.Attempt:
+    def run(runner: runs.Runner) -> runs.Attempt:
         return runs.execute(
             registry,
             run_repo,
@@ -65,7 +65,7 @@ def run_dev_trades(registry: Registry, run_repo: Path) -> Callable[..., runs.Att
             "v1",
             "dev",
             START,
-            end,
+            END,
             initiator="owner",
             now=lambda: NOW,
             runner=runner,
@@ -93,7 +93,19 @@ def test_simulator_trades_round_trip_and_replay(
     ).trades
     (trade,) = expected
     assert trade.first_return == first_return
-    attempt = run_dev_trades(trade_runner, end)
+
+    def run_comparison(
+        access: DataAccess,
+        family: Family,
+        variant: Variant,
+        start: date,
+        registered_end: date,
+        seed: int,
+    ) -> runs.RunOutput:
+        assert registered_end == END
+        return trade_runner(access, family, variant, start, end, seed)
+
+    attempt = run_dev_trades(run_comparison)
     assert attempt.status == "ok", attempt.error
     assert attempt.trades == expected
 
@@ -104,7 +116,7 @@ def test_simulator_trades_round_trip_and_replay(
         attempt.attempt_id,
         initiator="owner",
         now=lambda: NOW,
-        runner=trade_runner,
+        runner=run_comparison,
     )
     assert result.identical is True
     assert result.differences == []

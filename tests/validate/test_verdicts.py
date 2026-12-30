@@ -66,3 +66,36 @@ def test_judge(
             )
             == verdict
         )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"effect": float("nan")},
+        {"ci_low": float("-inf")},
+        {"ci_high": float("inf")},
+        {"q_value": float("nan")},
+        {"q_value": -0.01},
+        {"q_value": 1.01},
+        {"minimum_worthwhile_effect": float("nan")},
+        {"q_value_max": float("inf")},
+        {"effect_ci_excludes": float("-inf")},
+        {"min_independent_events": float("nan")},
+        {"ci_low": 0.30, "ci_high": 0.20},
+        {"n_independent": 0, "q_value": float("inf")},
+    ],
+)
+def test_judge_rejects_invalid_numbers(overrides: dict) -> None:
+    arguments: dict = dict(
+        effect=0.15,
+        ci_low=0.02,
+        ci_high=0.28,
+        n_independent=20,
+        q_value=0.10,
+        minimum_worthwhile_effect=0.10,
+        q_value_max=0.10,
+        effect_ci_excludes=0,
+        min_independent_events=20,
+    )
+    with pytest.raises(ValueError):
+        judge(**(arguments | overrides))

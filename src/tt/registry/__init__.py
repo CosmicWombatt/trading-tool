@@ -25,6 +25,7 @@ _SCHEMA = """
         family_id VARCHAR NOT NULL,
         family_sha256 VARCHAR NOT NULL,
         variant_id VARCHAR NOT NULL,
+        trial_sha256 VARCHAR NOT NULL,
         mode VARCHAR NOT NULL CHECK (mode IN ('dev', 'confirm', 'live')),
         start DATE NOT NULL,
         "end" DATE NOT NULL,
@@ -43,9 +44,9 @@ _SCHEMA = """
     CREATE TABLE IF NOT EXISTS trials (
         family_id VARCHAR,
         variant_id VARCHAR,
-        params_sha256 VARCHAR,
+        trial_sha256 VARCHAR,
         first_attempt_id VARCHAR NOT NULL,
-        PRIMARY KEY (family_id, variant_id, params_sha256)
+        PRIMARY KEY (family_id, variant_id, trial_sha256)
     );
     CREATE TABLE IF NOT EXISTS metrics (
         attempt_id VARCHAR,
@@ -78,12 +79,19 @@ _SCHEMA = """
         verdict VARCHAR NOT NULL CHECK (verdict IN (
             'supported', 'not_supported', 'insufficient_evidence'
         )),
+        p_value DOUBLE,
         q_value DOUBLE,
+        n_tests INTEGER,
         effect DOUBLE,
         ci_low DOUBLE,
         ci_high DOUBLE,
         n_independent INTEGER,
-        attempt_id VARCHAR NOT NULL
+        deflated_sharpe DOUBLE,
+        attempt_id VARCHAR NOT NULL,
+        decided_at TIMESTAMPTZ NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS confirm_verdict_batches (
+        family_id VARCHAR PRIMARY KEY
     );
     CREATE TABLE IF NOT EXISTS forward_record (
         rule VARCHAR NOT NULL,

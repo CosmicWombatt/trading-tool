@@ -20,7 +20,7 @@ from tt.registry import Registry
 from tt.registry.families import (
     Family,
     FamilyError,
-    _parse_family,
+    _parse_locked_family,
     check_family,
     family_path,
     family_sha256,
@@ -239,7 +239,7 @@ def _locked_variant_ids(conn: DuckDBPyConnection, family_id: str) -> list[str]:
     if row is None:
         raise ConfirmError(f"Family {family_id} is not locked")
     # Recovery uses the locked YAML even if the working copy has moved or changed.
-    family = _parse_family(Path(f"{family_id}-locked.yaml"), row[0])
+    family = _parse_locked_family(family_id, row[0])
     return [variant.id for variant in family.variants]
 
 

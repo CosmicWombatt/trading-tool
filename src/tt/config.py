@@ -148,6 +148,7 @@ class Settings:
     execution_delay_minutes: int
     cost_stress: tuple[int, ...]
     costs_bps: dict[str, float]
+    q_value_cap: float
 
 
 @dataclass(frozen=True)
@@ -637,7 +638,13 @@ def _load_settings(file: _ConfigFile) -> Settings:
         if cost != 0 and not 0 < cost < cost_limit:
             raise file.error(key, "must be finite, nonnegative and below 10000 / max(cost_stress)")
         costs_bps[series_id] = cost
-    return Settings(start, end, stale_after_hours, seed, delay, cost_stress, costs_bps)
+    verdicts = file.mapping(file.data.get("verdicts"), "verdicts")
+    q_value_cap = file.number(verdicts.get("q_value_max"), "verdicts.q_value_max")
+    if not 0 < q_value_cap <= 0.10:
+        raise file.error(
+            "verdicts.q_value_max", "must be positive and at most the PRD limit of 0.10"
+        )
+    return Settings(start, end, stale_after_hours, seed, delay, cost_stress, costs_bps, q_value_cap)
 
 
 def load_settings(root: Path) -> Settings:

@@ -59,6 +59,7 @@ def test_load_real_config() -> None:
     assert config.settings.cost_stress == (1, 2, 3)
     assert config.settings.costs_bps[BITSTAMP] == 25
     assert config.settings.costs_bps["XAU.tradable.GLD"] == 5
+    assert config.settings.q_value_cap == 0.10
     assert config.settings.costs_bps["ASX200.tradable.STW"] == 10
     assert config.calendars["24x7"] == frozenset()
     assert config.bar_calendar("24x7").weekdays == frozenset(range(7))
@@ -211,13 +212,50 @@ def test_load_settings_without_other_config(tmp_path: Path) -> None:
     (directory / "settings.yaml").write_text(
         "holdout: {start: 2022-01-01, end: 2025-12-31}\n"
         "stale_after_hours: 36\nseed: 1\nexecution_delay_minutes: 59\n"
-        "cost_stress: [1, 4]\ncosts_bps: {BTC.spot.bitstamp: 0, XAU.tradable.GLD: 2499.5}\n",
+        "cost_stress: [1, 4]\ncosts_bps: {BTC.spot.bitstamp: 0, XAU.tradable.GLD: 2499.5}\n"
+        "verdicts: {q_value_max: 0.10}\n",
         encoding="utf-8",
     )
     settings = load_settings(tmp_path)
     assert settings.execution_delay_minutes == 59
     assert settings.cost_stress == (1, 4)
     assert settings.costs_bps == {BITSTAMP: 0.0, "XAU.tradable.GLD": 2499.5}
+    assert settings.q_value_cap == 0.10
+    assert isinstance(settings.q_value_cap, float)
+
+
+@pytest.mark.parametrize(
+    "verdicts",
+    [
+        None,
+        {},
+        [],
+        {"q_value_max": None},
+        {"q_value_max": True},
+        {"q_value_max": "0.1"},
+        {"q_value_max": 0},
+        {"q_value_max": -0.1},
+        {"q_value_max": 1.01},
+        {"q_value_max": float("nan")},
+        {"q_value_max": float("inf")},
+    ],
+)
+def test_invalid_verdict_settings(config_root: Path, verdicts: object) -> None:
+    path = config_root / "config/settings.yaml"
+    content = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if verdicts is not None:
+        content["verdicts"] = verdicts
+    else:
+        content.pop("verdicts", None)
+    path.write_text(yaml.safe_dump(content), encoding="utf-8")
+    with pytest.raises(ConfigError, match=r"settings\.yaml.*verdicts"):
+        load_settings(config_root)
+
+
+def test_q_value_cap_cannot_exceed_prd_limit(config_root: Path) -> None:
+    replace_config(config_root, "settings.yaml", "q_value_max: 0.10", "q_value_max: 0.11")
+    with pytest.raises(ConfigError, match=r"verdicts\.q_value_max.*PRD.*0\.10"):
+        load_settings(config_root)
 
 
 @pytest.mark.parametrize(

@@ -13,7 +13,8 @@ import yaml
 from yaml.constructor import ConstructorError
 from yaml.nodes import MappingNode
 
-from tt.config import SERIES_TYPES, ConfigError, _ConfigFile, _ConfigLoader
+from tt.access import load_holdout_settings
+from tt.config import SERIES_TYPES, ConfigError, _ConfigFile, _ConfigLoader, load_settings
 from tt.registry import Registry
 
 _FAMILY_ID = re.compile(r"F[0-9]{4}")
@@ -57,18 +58,13 @@ _REQUIRED_FIELDS = {
     "evidence_required",
     "registered_at",
 }
-_OPTIONAL_FIELDS = frozenset({"inspiration", "supersedes"})
+_OPTIONAL_FIELDS = frozenset({"inspiration", "supersedes", "start"})
 
 
 @dataclass(frozen=True)
 class Variant:
     id: str
     params: dict[object, object]
-
-
-def params_sha256(variant: Variant) -> str:
-    encoded = json.dumps(variant.params, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -87,6 +83,38 @@ class Family:
     registered_at: date
     inspiration: str | None = None
     supersedes: str | None = None
+    start: date | None = None
+
+
+def trial_sha256(family: Family, variant: Variant) -> str:
+    tested = {
+        "claim_type": family.claim_type,
+        "instrument": family.instrument,
+        "timeframe": family.timeframe,
+        "signal": family.signal,
+        "params": variant.params,
+        "outcome": family.outcome,
+        "comparator": family.comparator,
+        "start": family.start,
+    }
+    encoded = json.dumps(_trial_json(tested), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _trial_json(value: object) -> object:
+    if isinstance(value, date):
+        return {"date": value.isoformat()}
+    if isinstance(value, dict):
+        if any(not isinstance(key, str) for key in value):
+            raise ValueError("Trial mapping keys must be strings")
+        mapping = {key: _trial_json(item) for key, item in value.items()}
+        # Keep literal mappings distinct from the date tag and this escape wrapper.
+        if mapping.keys() in ({"date"}, {"mapping"}):
+            return {"mapping": mapping}
+        return mapping
+    if isinstance(value, (list, tuple)):
+        return [_trial_json(item) for item in value]
+    return value
 
 
 @dataclass(frozen=True)
@@ -108,6 +136,10 @@ class FamilyLockError(FamilyError):
 class _FamilyLoader(_ConfigLoader):
     def construct_mapping(self, node: MappingNode, deep: bool = False) -> dict:
         mapping = super().construct_mapping(node, deep=deep)
+        if any(not isinstance(key, str) for key in mapping):
+            raise ConstructorError(
+                problem="mapping keys must be strings", problem_mark=node.start_mark
+            )
         if len(mapping) != len(node.value):
             seen = set()
             for key_node, _ in node.value:
@@ -277,6 +309,8 @@ def _evidence_required(file: _ConfigFile) -> dict[str, float | int]:
     if not 0 < q_value_max <= 1:
         raise file.error(f"{key}.q_value_max", "must be in (0, 1]")
     effect_ci_excludes = _finite(file, data["effect_ci_excludes"], f"{key}.effect_ci_excludes")
+    if effect_ci_excludes < 0:
+        raise file.error(f"{key}.effect_ci_excludes", "must be at least 0")
     min_events = file.positive_int(data["min_independent_events"], f"{key}.min_independent_events")
     return {
         "q_value_max": q_value_max,
@@ -325,6 +359,7 @@ def _validate_family(file: _ConfigFile) -> Family:
         registered_at=file.date(data["registered_at"], "registered_at"),
         inspiration=inspiration,
         supersedes=supersedes,
+        start=file.date(data["start"], "start") if "start" in data else None,
     )
 
 
@@ -344,13 +379,40 @@ def _decode(path: Path, contents: bytes) -> str:
 
 def _parse_family(path: Path, text: str) -> Family:
     try:
-        return _validate_family(_FamilyFile(path, text))
+        family = _validate_family(_FamilyFile(path, text))
     except ConfigError as error:
         raise FamilyError(str(error)) from error
+    for variant in family.variants:
+        try:
+            trial_sha256(family, variant)
+        except (TypeError, ValueError) as error:
+            raise FamilyError(f"{path}: variant {variant.id}: {error}") from error
+    return family
+
+
+def _parse_locked_family(family_id: str, text: str) -> Family:
+    return _parse_family(Path(f"{family_id}-locked.yaml"), text)
+
+
+def _check_start(path: Path, family: Family) -> None:
+    if family.start is not None:
+        holdout_start = load_holdout_settings().holdout_start
+        if family.start >= holdout_start:
+            raise FamilyError(f"{path}: start must be before the holdout start ({holdout_start})")
+
+
+def _check_settings(path: Path, repo_root: Path, family: Family) -> None:
+    _check_start(path, family)
+    cap = load_settings(repo_root).q_value_cap
+    maximum = family.evidence_required["q_value_max"]
+    if maximum > cap:
+        raise FamilyError(f"{path}: evidence_required.q_value_max {maximum} exceeds the cap {cap}")
 
 
 def load_family(path: Path) -> Family:
-    return _parse_family(path, _decode(path, _read_bytes(path)))
+    family = _parse_family(path, _decode(path, _read_bytes(path)))
+    _check_start(path, family)
+    return family
 
 
 def family_sha256(path: Path) -> str:
@@ -383,6 +445,7 @@ def lock_family(registry: Registry, repo_root: Path, family_id: str, now: dateti
         locked_at = _check_lock(connection, path, family_id, sha256)
         text = _decode(path, contents)
         family = _parse_family(path, text)
+        _check_settings(path, repo_root, family)
         if locked_at is not None:
             return LockResult(family_id, sha256, locked_at, already_locked=True)
         (locked_at,) = connection.execute(
@@ -398,7 +461,15 @@ def lock_family(registry: Registry, repo_root: Path, family_id: str, now: dateti
 def check_family(
     registry: Registry, repo_root: Path, family_id: str
 ) -> tuple[Family, str, datetime | None]:
-    path, contents, sha256 = _read_hashed_family(repo_root, family_id)
     with registry._connection() as connection:
-        locked_at = _check_lock(connection, path, family_id, sha256)
-    return _parse_family(path, _decode(path, contents)), sha256, locked_at
+        return _check_family(connection, repo_root, family_id)
+
+
+def _check_family(
+    conn: duckdb.DuckDBPyConnection, repo_root: Path, family_id: str
+) -> tuple[Family, str, datetime | None]:
+    path, contents, sha256 = _read_hashed_family(repo_root, family_id)
+    locked_at = _check_lock(conn, path, family_id, sha256)
+    family = _parse_family(path, _decode(path, contents))
+    _check_settings(path, repo_root, family)
+    return family, sha256, locked_at

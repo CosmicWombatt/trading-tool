@@ -1,5 +1,6 @@
 import hashlib
 import re
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from tt.registry.families import (
     family_sha256,
     load_family,
     lock_family,
+    trial_sha256,
 )
 
 LOCKED_AT = datetime(2026, 12, 9, 10, tzinfo=UTC)
@@ -96,6 +98,91 @@ def test_load_family(family_file: Path) -> None:
     assert family.variants[0].params == {"min_range_weeks": 8, "reclaim_closes": 1}
     assert family.registered_at == date(2026, 12, 10)
     assert family.supersedes is None
+    assert family.start is None
+
+
+@pytest.mark.parametrize("start", ["2022-01-01", "2022-01-02", "tomorrow", "null"])
+def test_reject_invalid_family_start(family_file: Path, start: str) -> None:
+    family_file.write_text(family_file.read_text() + f"\nstart: {start}\n")
+    with pytest.raises(FamilyError, match="start"):
+        load_family(family_file)
+
+
+def test_trial_identity(family_file: Path) -> None:
+    original = family_file.read_text()
+    family = load_family(family_file)
+    variant = family.variants[0]
+    digest = trial_sha256(family, variant)
+    assert (
+        trial_sha256(family, replace(variant, params={**variant.params, "min_range_weeks": 9}))
+        != digest
+    )
+    for modified in (
+        replace(family, claim_type="state_filter"),
+        replace(family, instrument="XAU"),
+        replace(family, signal="donalt.range_reclaim@2"),
+        replace(family, outcome={**family.outcome, "max_bars": 27}),
+        replace(family, comparator={**family.comparator, "draws": 2001}),
+        replace(family, timeframe="1d"),
+    ):
+        assert trial_sha256(modified, variant) != digest
+    for modified in (
+        replace(family, question="Edited question"),
+        replace(family, minimum_worthwhile_effect=0.15),
+        replace(family, evidence_required={**family.evidence_required, "q_value_max": 0.05}),
+    ):
+        assert trial_sha256(modified, variant) == digest
+
+    family_file.write_text(yaml.safe_dump(yaml.safe_load(original), sort_keys=True))
+    reordered = load_family(family_file)
+    assert trial_sha256(reordered, reordered.variants[0]) == digest
+
+    family_file.write_text(original + "\nstart: 2021-12-31\n")
+    dated = load_family(family_file)
+    assert dated.start == date(2021, 12, 31)
+    assert trial_sha256(dated, dated.variants[0]) != digest
+
+
+def test_trial_date_has_a_distinct_identity_from_text(family_file: Path) -> None:
+    original = family_file.read_text()
+    family_file.write_text(
+        original.replace("reclaim_closes: 1", "reclaim_closes: 1, since: 2020-01-01")
+    )
+    dated = load_family(family_file)
+    family_file.write_text(
+        original.replace("reclaim_closes: 1", 'reclaim_closes: 1, since: "2020-01-01"')
+    )
+    text = load_family(family_file)
+    assert dated.variants[0].params["since"] == date(2020, 1, 1)
+    assert text.variants[0].params["since"] == "2020-01-01"
+    assert trial_sha256(dated, dated.variants[0]) != trial_sha256(text, text.variants[0])
+    literal = replace(
+        dated.variants[0], params={**dated.variants[0].params, "since": {"date": "2020-01-01"}}
+    )
+    assert trial_sha256(dated, dated.variants[0]) != trial_sha256(dated, literal)
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("min_range_weeks: 8", "1: 8"),
+        ("min_range_weeks: 8", "nested: [{1: 8}]"),
+        ("outcome: {", "outcome: {1: anything, "),
+        ("comparator: {", "comparator: {1: anything, "),
+    ],
+)
+def test_family_refuses_nonstring_trial_keys(family_file: Path, old: str, new: str) -> None:
+    family_file.write_text(family_file.read_text().replace(old, new, 1))
+    with pytest.raises(FamilyError, match="strings|expected str"):
+        load_family(family_file)
+
+
+def test_trial_hash_refuses_numeric_keys(family_file: Path) -> None:
+    family = load_family(family_file)
+    variant = family.variants[0]
+    assert trial_sha256(family, replace(variant, params={"1": 8}))
+    with pytest.raises(ValueError, match="keys must be strings"):
+        trial_sha256(family, replace(variant, params={1: 8}))
 
 
 @pytest.mark.parametrize("case", CLAIM_SETTINGS)
@@ -236,6 +323,7 @@ def test_cannot_lock_invalid_family(tmp_path: Path, family_file: Path) -> None:
         ("signal: donalt.range_reclaim@1", "signal: donalt.range_reclaim@latest", "signal"),
         ("kind: target_before_invalidation", "kind: ''", "outcome.kind"),
         ("q_value_max: 0.10", "q_value_max: 0", "q_value_max"),
+        ("effect_ci_excludes: 0", "effect_ci_excludes: -0.01", "effect_ci_excludes"),
         ("effect_ci_excludes: 0", "effect_ci_excludes: true", "effect_ci_excludes"),
         ("min_independent_events: 20", "min_independent_events: true", "min_independent_events"),
         ("registered_at: 2026-12-10", "registered_at: 2026-12-10T12:00:00Z", "registered_at"),
@@ -279,7 +367,8 @@ def test_family_sha256(family_file: Path) -> None:
     assert family_sha256(family_file) == hashlib.sha256(family_file.read_bytes()).hexdigest()
 
 
-def test_lock_and_check_family(tmp_path: Path, family_file: Path) -> None:
+def test_lock_and_check_family(run_repo: Path, family_file: Path) -> None:
+    tmp_path = run_repo
     contents = family_file.read_bytes().replace(b"\n", b"\r\n")
     family_file.write_bytes(contents)
     db_path = tmp_path / "data/tt.duckdb"
@@ -325,19 +414,19 @@ def test_registry_schema_coexists_with_scenario_store(tmp_path: Path) -> None:
     expected = {
         "families": "family_id yaml sha256 locked_at confirmed_at supersedes",
         "runs": (
-            "attempt_id run_key family_id family_sha256 variant_id mode start end git_commit "
-            "git_dirty snapshot_id config_hash seed initiator status error replay_of started_at "
-            "finished_at"
+            "attempt_id run_key family_id family_sha256 variant_id trial_sha256 mode start end "
+            "git_commit git_dirty snapshot_id config_hash seed initiator status error replay_of "
+            "started_at finished_at"
         ),
-        "trials": "family_id variant_id params_sha256 first_attempt_id",
+        "trials": "family_id variant_id trial_sha256 first_attempt_id",
         "metrics": "attempt_id series metric value ci_low ci_high",
         "trades": (
             "attempt_id decision_at fill_series fill_bar_end fill_price price_type weight_before "
             "weight_after traded cost_bps synthetic_fill first_return"
         ),
         "verdicts": (
-            "family_id variant_id stage verdict q_value effect ci_low ci_high n_independent "
-            "attempt_id"
+            "family_id variant_id stage verdict p_value q_value n_tests effect ci_low ci_high "
+            "n_independent deflated_sharpe attempt_id decided_at"
         ),
         "forward_record": "rule recorded_at state snapshot_id",
         "holdout_events": "family_id grant_id opened_at attempt_ids secret_sha256",
@@ -354,3 +443,17 @@ def test_registry_schema_coexists_with_scenario_store(tmp_path: Path) -> None:
             "SELECT column_name FROM information_schema.columns "
             "WHERE table_name = 'trades' AND is_nullable = 'YES'"
         ).fetchall() == [("first_return",)]
+
+
+@pytest.mark.parametrize("value", ["!!set {a, b}", "!!binary aGk="])
+def test_family_refuses_parameters_that_cannot_be_hashed(family_file: Path, value: str) -> None:
+    text = family_file.read_text(encoding="utf-8")
+    edited, count = re.subn(r"params: \{", f"params: {{ odd: {value}, ", text, count=1)
+    if not count:
+        edited, count = re.subn(
+            r"( +)params:\n( +)", rf"\1params:\n\2odd: {value}\n\2", text, count=1
+        )
+    assert count == 1
+    family_file.write_text(edited, encoding="utf-8")
+    with pytest.raises(FamilyError, match="variant"):
+        load_family(family_file)

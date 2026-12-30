@@ -9,7 +9,7 @@ from tt.access import DataAccess, HoldoutError
 from tt.registry import Registry
 from tt.registry import confirm as confirmation
 from tt.registry.confirm import ConfirmError, ConfirmGrant, _open_holdout
-from tt.registry.families import family_sha256, lock_family
+from tt.registry.families import family_sha256, load_family, lock_family, trial_sha256
 from tt.registry.runs import (
     RUNNERS,
     Attempt,
@@ -135,14 +135,16 @@ def test_confirm_records_each_variant_and_accepts_only_matching_verdicts(
         ).fetchall() == [(attempt_id, "BTC.spot.test", 5.0) for attempt_id in sorted(ids)]
 
     def verdict(attempt_id: str) -> None:
-        write_verdict(
-            registry,
-            family_id="F0003",
-            variant_id="v1",
-            stage="confirm",
-            verdict="supported",
-            attempt_id=attempt_id,
-        )
+        with registry._connection() as conn:
+            write_verdict(
+                conn,
+                family_id="F0003",
+                variant_id="v1",
+                stage="confirm",
+                verdict="supported",
+                attempt_id=attempt_id,
+                decided_at=NOW,
+            )
 
     verdict(ids[0])
     with registry._connection() as conn:
@@ -197,12 +199,16 @@ def test_error_before_execute_creates_a_confirm_attempt(
     count_runner: Runner,
 ) -> None:
     digest = family_sha256(family_file)
+    family = load_family(family_file)
+    trial_hash = trial_sha256(family, family.variants[1])
     seen = []
 
     def edit_after_running(*args) -> RunOutput:
         seen.append(args[2].id)
         metrics = count_runner(*args)
-        family_file.write_bytes(family_file.read_bytes() + b"\n# changed during confirmation\n")
+        family_file.write_bytes(
+            family_file.read_bytes().replace(b"min_range_weeks: 12", b"min_range_weeks: 13")
+        )
         return metrics
 
     result = confirmation.confirm(
@@ -220,7 +226,7 @@ def test_error_before_execute_creates_a_confirm_attempt(
             """
             SELECT family_id, variant_id, mode, start, "end", initiator, family_sha256,
                 git_commit, snapshot_id, config_hash, run_key, git_dirty, seed, status, error,
-                started_at, finished_at
+                started_at, finished_at, trial_sha256
             FROM runs WHERE attempt_id = ?
             """,
             [second.attempt_id],
@@ -242,6 +248,7 @@ def test_error_before_execute_creates_a_confirm_attempt(
             second.error,
             NOW,
             NOW,
+            trial_hash,
         )
 
 

@@ -9,10 +9,11 @@ import pytest
 
 from tt.access import DataAccess
 from tt.registry import Registry
-from tt.registry.families import Family, Variant, lock_family
+from tt.registry.families import Family, Variant, family_path, load_family, lock_family
 from tt.registry.runs import RUNNERS, Attempt, Metric, Runner, RunOutput, execute
 
 NOW = datetime(2026, 12, 10, tzinfo=UTC)
+DEV_START = date(2021, 12, 30)
 
 
 def commit_config(repo_root: Path) -> None:
@@ -43,6 +44,9 @@ def run_repo(holdout_data_root: Path, family_file: Path, monkeypatch: pytest.Mon
         subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
 
     assert family_file.is_relative_to(root)
+    family_file.write_text(
+        family_file.read_text().replace("series: BTC.spot.bitstamp", "series: BTC.spot.test")
+    )
     git("init")
     git("config", "user.name", "Registry Tests")
     git("config", "user.email", "registry@example.invalid")
@@ -78,6 +82,7 @@ def dev_attempt(
     monkeypatch.setitem(RUNNERS, "event", count_runner)
 
     def run(variant_id: str, *, family_id: str = "F0003", runner: Runner | None = None) -> Attempt:
+        family = load_family(family_path(run_repo, family_id))
         return execute(
             registry,
             run_repo,
@@ -85,7 +90,7 @@ def dev_attempt(
             family_id,
             variant_id,
             "dev",
-            date(2013, 1, 1),
+            family.start or DEV_START,
             date(2021, 12, 31),
             initiator="codex",
             now=lambda: NOW,

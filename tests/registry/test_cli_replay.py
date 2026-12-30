@@ -2,6 +2,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
+from registry.conftest import DEV_START
 from typer.testing import CliRunner
 
 from tt import cli
@@ -23,7 +24,7 @@ def test_cli_replay(
         "F0003",
         "v1",
         "dev",
-        date(2013, 1, 1),
+        DEV_START,
         date(2021, 12, 31),
         initiator="codex",
         now=cli.now,

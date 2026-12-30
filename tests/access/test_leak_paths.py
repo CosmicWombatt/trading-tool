@@ -117,14 +117,15 @@ def test_registry_reads_hide_confirm_results(
 
         with registry._connection() as conn:
             (([first_id],),) = conn.execute("SELECT attempt_ids FROM holdout_events").fetchall()
-        write_verdict(
-            registry,
-            family_id="F0003",
-            variant_id="v1",
-            stage="confirm",
-            verdict="supported",
-            attempt_id=first_id,
-        )
+            write_verdict(
+                conn,
+                family_id="F0003",
+                variant_id="v1",
+                stage="confirm",
+                verdict="supported",
+                attempt_id=first_id,
+                decided_at=now(),
+            )
         assert_hidden(dev, first_id)
         assert_hidden(live, first_id)
         raise RuntimeError("v2 failed after visibility checks")
