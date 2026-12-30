@@ -65,8 +65,7 @@ class RegistryReader:
             LEFT JOIN families f USING (family_id)
             WHERE ({_VISIBLE_RUN})
                 AND t.attempt_id = ?
-            ORDER BY t.decision_at, t.fill_bar_end, t.fill_series, t.price_type,
-                t.cost_bps, t.first_return
+            ORDER BY t.fill_bar_end, t.fill_series
             """,
             attempt_id,
         )

@@ -17,7 +17,7 @@ from tt.registry import Registry
 from tt.registry import confirm as confirmation
 from tt.registry.confirm import ConfirmGrant, _open_holdout
 from tt.registry.reads import RegistryReader
-from tt.registry.runs import Attempt, Metric, Runner, replay, write_verdict
+from tt.registry.runs import Attempt, Runner, RunOutput, replay, write_verdict
 
 SERIES_ID = "BTC.spot.test"
 H0 = datetime(2022, 1, 1, tzinfo=UTC)
@@ -81,7 +81,7 @@ def test_registry_replay_of_dev_run_stays_in_dev(
 ) -> None:
     seen = []
 
-    def record_mode(*args) -> list[Metric]:
+    def record_mode(*args) -> RunOutput:
         seen.append(args[0].mode)
         return count_runner(*args)
 
@@ -111,7 +111,7 @@ def test_registry_reads_hide_confirm_results(
         assert reader.metrics(attempt_id).is_empty()
         assert reader.verdicts("F0003").is_empty()
 
-    def fail_after_checking_visibility(*args) -> list[Metric]:
+    def fail_after_checking_visibility(*args) -> RunOutput:
         if args[2].id == "v1":
             return count_runner(*args)
 

@@ -9,7 +9,7 @@ from registry.conftest import commit_config
 from tt.registry import Registry
 from tt.registry.confirm import ConfirmError, ConfirmGrant, _open_holdout
 from tt.registry.families import FamilyLockError, family_sha256, lock_family
-from tt.registry.runs import Attempt, Metric, Runner, execute
+from tt.registry.runs import Attempt, Runner, RunOutput, execute
 
 NOW = datetime(2026, 12, 10, tzinfo=UTC)
 
@@ -216,7 +216,7 @@ def test_confirm_execute_requires_the_full_holdout_window(
 def test_confirm_execute_refuses_a_second_attempt_for_the_same_variant(
     registry: Registry, confirm_attempt: Callable[..., Attempt], first_status: str
 ) -> None:
-    def fail(*args: object) -> list[Metric]:
+    def fail(*args: object) -> RunOutput:
         raise RuntimeError("variant failed")
 
     first = confirm_attempt(runner=fail if first_status == "error" else None)

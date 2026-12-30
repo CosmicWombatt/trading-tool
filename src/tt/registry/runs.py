@@ -1,4 +1,4 @@
-"""Record evaluation attempts and replay their metrics."""
+"""Record evaluation attempts and replay their metrics and trades."""
 
 from __future__ import annotations
 
@@ -8,13 +8,14 @@ import math
 import secrets
 import subprocess
 from collections.abc import Callable
-from dataclasses import astuple, dataclass, replace
+from dataclasses import astuple, dataclass, fields, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tt.access import DataAccess, load_holdout_settings
 from tt.config import load_settings
+from tt.engine.simulator import Trade
 from tt.registry import Registry
 from tt.registry.families import (
     Family,
@@ -43,7 +44,13 @@ class Metric:
     ci_high: float | None = None
 
 
-type Runner = Callable[[DataAccess, Family, Variant, date, date, int], list[Metric]]
+@dataclass(frozen=True)
+class RunOutput:
+    metrics: list[Metric]
+    trades: tuple[Trade, ...] = ()
+
+
+type Runner = Callable[[DataAccess, Family, Variant, date, date, int], RunOutput]
 RUNNERS: dict[str, Runner] = {}
 
 
@@ -67,6 +74,7 @@ class Attempt:
     error: str | None
     metrics: list[Metric]
     variant_id: str
+    trades: tuple[Trade, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -255,19 +263,23 @@ def execute(
                 )
 
         params_hash = params_sha256(variant)
-        metrics = (runner or runner_for(family))(
-            access, family, variant, start, end, effective_seed
-        )
+        output = (runner or runner_for(family))(access, family, variant, start, end, effective_seed)
+        metrics, trades = output.metrics, output.trades
         if len({(item.series, item.metric) for item in metrics}) != len(metrics):
             raise ValueError("Duplicate (series, metric) in runner output")
         finished_at = now()
         with registry._connection() as conn:
-            # A result, its metrics and the first successful trial become visible together.
+            # The successful status, metrics, trades and trial become visible together.
             conn.begin()
             if metrics:
                 conn.executemany(
                     "INSERT INTO metrics VALUES (?, ?, ?, ?, ?, ?)",
                     [(attempt_id, *astuple(item)) for item in metrics],
+                )
+            if trades:
+                conn.executemany(
+                    "INSERT INTO trades VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [(attempt_id, *astuple(item)) for item in trades],
                 )
             conn.execute(
                 "INSERT INTO trials (family_id, variant_id, params_sha256, first_attempt_id) "
@@ -290,7 +302,7 @@ def execute(
         if not isinstance(error, Exception):
             raise
         return Attempt(attempt_id, key, "error", message, [], variant_id)
-    return Attempt(attempt_id, key, "ok", None, metrics, variant_id)
+    return Attempt(attempt_id, key, "ok", None, metrics, variant_id, trades)
 
 
 def write_verdict(
@@ -374,6 +386,31 @@ def _compare_metrics(original: list[Metric], replayed: list[Metric]) -> list[str
     return differences
 
 
+def _compare_trades(original: tuple[Trade, ...], replayed: tuple[Trade, ...]) -> list[str]:
+    before = {(trade.fill_series, trade.fill_bar_end): trade for trade in original}
+    after = {(trade.fill_series, trade.fill_bar_end): trade for trade in replayed}
+    differences = []
+    for key in sorted(before.keys() | after.keys()):
+        series, bar_end = key
+        label = f"{series}/{bar_end.isoformat()}"
+        if key not in before:
+            differences.append(f"{label}: added")
+        elif key not in after:
+            differences.append(f"{label}: missing")
+        else:
+            for field in fields(Trade):
+                prior = getattr(before[key], field.name)
+                current = getattr(after[key], field.name)
+                if prior == current or (
+                    isinstance(prior, float)
+                    and isinstance(current, float)
+                    and _equal_number(prior, current)
+                ):
+                    continue
+                differences.append(f"{label} {field.name}: {prior!r} -> {current!r}")
+    return differences
+
+
 def _stored_metrics(conn: DuckDBPyConnection, attempt_id: str) -> list[Metric]:
     return [
         Metric(*row)
@@ -382,6 +419,21 @@ def _stored_metrics(conn: DuckDBPyConnection, attempt_id: str) -> list[Metric]:
             [attempt_id],
         ).fetchall()
     ]
+
+
+def _stored_trades(conn: DuckDBPyConnection, attempt_id: str) -> tuple[Trade, ...]:
+    return tuple(
+        Trade(*row)
+        for row in conn.execute(
+            """
+            SELECT decision_at, fill_series, fill_bar_end, fill_price, price_type, weight_before,
+                weight_after, traded, cost_bps, synthetic_fill, first_return
+            FROM trades WHERE attempt_id = ?
+            ORDER BY fill_bar_end, fill_series
+            """,
+            [attempt_id],
+        ).fetchall()
+    )
 
 
 def _stored_confirm_attempts(
@@ -396,7 +448,15 @@ def _stored_confirm_attempts(
         [family_id, variant_id, variant_id],
     ).fetchall()
     return [
-        Attempt(attempt_id, key, status, error, _stored_metrics(conn, attempt_id), variant)
+        Attempt(
+            attempt_id,
+            key,
+            status,
+            error,
+            _stored_metrics(conn, attempt_id),
+            variant,
+            _stored_trades(conn, attempt_id),
+        )
         for attempt_id, key, status, error, variant in rows
     ]
 
@@ -484,6 +544,7 @@ def replay(
         if status != "ok":
             raise ReplayError(f"Attempt {attempt_id} must have status ok to be replayed")
         original = _stored_metrics(conn, attempt_id)
+        original_trades = _stored_trades(conn, attempt_id)
 
     try:
         current_hash = family_sha256(family_path(repo_root, family_id))
@@ -511,7 +572,9 @@ def replay(
     if attempt.status == "ok":
         with registry._connection() as conn:
             replayed = _stored_metrics(conn, attempt.attempt_id)
+            replayed_trades = _stored_trades(conn, attempt.attempt_id)
         differences = _compare_metrics(original, replayed)
+        differences.extend(_compare_trades(original_trades, replayed_trades))
     else:
         differences = [attempt.error or f"Replay attempt ended with status {attempt.status}"]
     return ReplayResult(attempt_id, attempt, not differences, differences)

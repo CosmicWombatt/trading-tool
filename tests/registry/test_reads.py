@@ -47,7 +47,8 @@ def test_registry_read_modes(registry: Registry, run_repo: Path, count_runner: R
                 "INSERT INTO metrics VALUES (?, 'BTC.spot.test', 'n', 3, NULL, NULL)", [attempt_id]
             )
             conn.execute(
-                "INSERT INTO trades VALUES (?, ?, 'BTC.spot.test', ?, 'spot', 0, 0)",
+                "INSERT INTO trades VALUES (?, ?, 'BTC.spot.test', ?, 101, 'spot', "
+                "0, 1, 1, 0, FALSE, 0)",
                 [attempt_id, now, now],
             )
             conn.execute(

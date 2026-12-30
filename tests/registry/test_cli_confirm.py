@@ -1,14 +1,16 @@
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
+from registry.conftest import commit_config
 from typer.testing import CliRunner
 
 from tt import cli
 from tt.registry import Registry
 from tt.registry import confirm as confirmation
 from tt.registry.confirm import _open_holdout
-from tt.registry.runs import RUNNERS, Attempt, Metric, Runner, execute
+from tt.registry.runs import RUNNERS, Attempt, Runner, RunOutput, execute
 
 ARGS = ["confirm", "F0003"]
 NOW = datetime(2026, 12, 10, tzinfo=UTC)
@@ -44,6 +46,57 @@ def test_cli_refuses_wrong_input(registry: Registry, ready: list[Attempt]) -> No
         assert conn.execute("SELECT count(*) FROM runs").fetchone() == (len(ready),)
 
 
+def test_cli_requires_new_dev_runs_after_costs_change(
+    registry: Registry, run_repo: Path, ready: list[Attempt], dev_attempt: Callable[..., Attempt]
+) -> None:
+    settings = run_repo / "config/settings.yaml"
+    contents = settings.read_text(encoding="utf-8")
+    changed = contents.replace("BTC.spot.bitstamp: 25", "BTC.spot.bitstamp: 26", 1)
+    assert changed != contents
+    settings.write_text(changed, encoding="utf-8")
+    commit_config(run_repo)
+
+    runner = CliRunner()
+    for stale in (("v1", "v2"), ("v2",)):
+        result = runner.invoke(cli.app, ARGS, input="F0003\n")
+        assert result.exit_code == 1, result.output
+        assert "settings changed" in result.output.lower()
+        assert "Type F0003 to confirm" not in result.output
+        for variant in ("v1", "v2"):
+            assert (variant in result.output) is (variant in stale)
+        with registry._connection() as conn:
+            assert conn.execute("SELECT * FROM holdout_events").fetchall() == []
+        assert dev_attempt(stale[0]).status == "ok"
+
+    result = runner.invoke(cli.app, ARGS, input="F0003\n")
+    assert result.exit_code == 0, result.output
+    with registry._connection() as conn:
+        ((attempt_ids,),) = conn.execute("SELECT attempt_ids FROM holdout_events").fetchall()
+    assert len(attempt_ids) == 2
+
+
+def test_replays_do_not_count_as_new_dev_runs(
+    registry: Registry, run_repo: Path, ready: list[Attempt]
+) -> None:
+    # A replay keeps the original seed, so it must not stand in for a run on the new settings.
+    settings = run_repo / "config/settings.yaml"
+    contents = settings.read_text(encoding="utf-8")
+    changed = contents.replace("seed: 20261209", "seed: 1", 1)
+    assert changed != contents
+    settings.write_text(changed, encoding="utf-8")
+    commit_config(run_repo)
+
+    runner = CliRunner()
+    for attempt in ready:
+        replayed = runner.invoke(cli.app, ["run", "replay", attempt.attempt_id])
+        assert replayed.exit_code == 0, replayed.output
+    result = runner.invoke(cli.app, ARGS, input="F0003\n")
+    assert result.exit_code == 1, result.output
+    assert "settings changed" in result.output.lower()
+    with registry._connection() as conn:
+        assert conn.execute("SELECT * FROM holdout_events").fetchall() == []
+
+
 def test_cli_refuses_unlocked_family_without_prompt() -> None:
     result = CliRunner().invoke(cli.app, ARGS, input="F0003\n")
     assert result.exit_code == 1
@@ -54,7 +107,7 @@ def test_cli_refuses_unlocked_family_without_prompt() -> None:
 def test_cli_variant_error_is_final(
     ready: list[Attempt], count_runner: Runner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def fail_second(*args) -> list[Metric]:
+    def fail_second(*args) -> RunOutput:
         if args[2].id == "v2":
             raise ValueError("v2 failed")
         return count_runner(*args)

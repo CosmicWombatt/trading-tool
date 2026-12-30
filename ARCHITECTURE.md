@@ -317,7 +317,7 @@ registered_at: 2026-12-10
 
 `tt families lock F0003` stores the file's SHA-256 (of its exact bytes) in the registry. Nothing can stop a file being edited on disk, so every command that uses a family (dev runs, replay, confirm) compares the file with its lock and refuses a locked family whose file changed: a change is a new family. Required fields: `id` (`F` and four digits, matching the file name prefix), `question`, `claim_type` (one of §7.3), `instrument`, `timeframe`, `signal`, `variants` (at least one, unique ids), `outcome`, `comparator` (with `kind`), `minimum_worthwhile_effect`, `evidence_required` (with `q_value_max`, `effect_ci_excludes`, `min_independent_events`) and `registered_at`; `inspiration` and `supersedes` are optional. Unknown keys are refused.
 
-`tt confirm F0003` checks, before anything touches the holdout: the family is locked and its file unchanged; no family linked to it through `supersedes` (in either direction) has opened the holdout; the working tree is clean; an engine exists for its claim type; and every variant has a successful dev run from a clean tree on the current file and the current `config_hash`, so costs, delay or fill series cannot change between dev and confirm. It then asks the owner to type the family id, records a holdout event (one per family, ever), runs every variant once in confirm mode, and marks the family confirmed. The holdout counts as used once the event is recorded: a variant that fails is recorded as an error and the confirmation is still final; if the command dies part way, running it again finishes the confirmation without running anything (owner, 2026-12-09). It reports saved attempts and identifies any variants that did not run. A family that declares `supersedes: F0003` can only earn `forward` evidence.
+`tt confirm F0003` checks, before anything touches the holdout: the family is locked and its file unchanged; no family linked to it through `supersedes` (in either direction) has opened the holdout; the working tree is clean; an engine exists for its claim type; and every variant has a successful dev run from a clean tree on the current file and the current `config_hash`, so costs, delay or fill series cannot change between dev and confirm; a replay does not count, because it keeps the original seed and snapshot. It then asks the owner to type the family id, records a holdout event (one per family, ever), runs every variant once in confirm mode, and marks the family confirmed. The holdout counts as used once the event is recorded: a variant that fails is recorded as an error and the confirmation is still final; if the command dies part way, running it again finishes the confirmation without running anything (owner, 2026-12-09). It reports saved attempts and identifies any variants that did not run. A family that declares `supersedes: F0003` can only earn `forward` evidence.
 
 ### 7.3 Claim types and comparators
 
@@ -380,7 +380,7 @@ Registry reads take a mode. Dev reads return only dev runs (with their metrics, 
 | `tt dashboard` | open the dashboard |
 | `tt scenarios resolve` | resolve open scenarios against new bars |
 | `tt dev run F0003` | run a family in dev mode |
-| `tt run replay <attempt_id>` | re-run a logged dev run and check its metrics match |
+| `tt run replay <attempt_id>` | re-run a logged dev run and check its metrics and trades match |
 | `tt families lock F0003` | freeze a family before confirmation |
 | `tt confirm F0003` | owner-only, one-time holdout confirmation |
 | `tt alerts check` | evaluate live rules, send ntfy if needed |

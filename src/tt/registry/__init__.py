@@ -61,9 +61,15 @@ _SCHEMA = """
         decision_at TIMESTAMPTZ NOT NULL,
         fill_series VARCHAR NOT NULL,
         fill_bar_end TIMESTAMPTZ NOT NULL,
+        fill_price DOUBLE NOT NULL,
         price_type VARCHAR NOT NULL,
+        weight_before DOUBLE NOT NULL,
+        weight_after DOUBLE NOT NULL,
+        traded DOUBLE NOT NULL,
         cost_bps DOUBLE NOT NULL,
-        first_return DOUBLE
+        synthetic_fill BOOLEAN NOT NULL,
+        first_return DOUBLE,
+        PRIMARY KEY (attempt_id, fill_series, fill_bar_end)
     );
     CREATE TABLE IF NOT EXISTS verdicts (
         family_id VARCHAR NOT NULL,

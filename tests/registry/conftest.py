@@ -10,7 +10,7 @@ import pytest
 from tt.access import DataAccess
 from tt.registry import Registry
 from tt.registry.families import Family, Variant, lock_family
-from tt.registry.runs import RUNNERS, Attempt, Metric, Runner, execute
+from tt.registry.runs import RUNNERS, Attempt, Metric, Runner, RunOutput, execute
 
 NOW = datetime(2026, 12, 10, tzinfo=UTC)
 
@@ -60,11 +60,13 @@ def registry(run_repo: Path) -> Registry:
 def count_runner() -> Runner:
     def count(
         access: DataAccess, family: Family, variant: Variant, start: date, end: date, seed: int
-    ) -> list[Metric]:
-        return [
-            Metric("BTC.spot.test", "n_bars", float(access.bars("BTC.spot.test", "1d").height)),
-            Metric("BTC.spot.test", "draw", random.Random(seed).random()),
-        ]
+    ) -> RunOutput:
+        return RunOutput(
+            [
+                Metric("BTC.spot.test", "n_bars", float(access.bars("BTC.spot.test", "1d").height)),
+                Metric("BTC.spot.test", "draw", random.Random(seed).random()),
+            ]
+        )
 
     return count
 
