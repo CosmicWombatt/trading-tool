@@ -1,6 +1,6 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from random import Random
 from typing import TypedDict
 
@@ -11,6 +11,7 @@ import tt.playbooks  # noqa: F401
 from tt.config import Config
 from tt.detect import DETECTORS
 from tt.signals import SIGNALS, compute_signal
+from tt.store.curate import OBSERVATIONS_SCHEMA
 
 from .lookahead import assert_informative, assert_no_lookahead, example_times
 
@@ -57,13 +58,42 @@ def _random_walk(seed: int, count: int, step: timedelta) -> pl.DataFrame:
     return pl.DataFrame(rows)
 
 
+def _cost_basis_observations(bars: pl.DataFrame, series: str, seed: int) -> pl.DataFrame:
+    rng = Random(seed)
+    rows = []
+    previous_close = 100.0
+    for first_day, close in bars.select("label_date", "close").iter_rows():
+        for offset in range(7):
+            period = first_day + timedelta(days=offset)
+            releases = [
+                ("realised_price_derived", 2, previous_close * rng.uniform(0.9, 1.1)),
+            ]
+            if period.day in (1, 14, 27):
+                releases.extend(
+                    [
+                        ("realised_price_derived", rng.randint(3, 20), previous_close * 1.15),
+                        ("price_usd", 2, previous_close),
+                    ]
+                )
+            for field, delay, value in releases:
+                vintage = period + timedelta(days=delay)
+                published = datetime.combine(vintage, time.min, UTC)
+                rows.append((series, field, period, period, vintage, value, published, True, "ok"))
+        previous_close = close
+    rng.shuffle(rows)
+    return pl.DataFrame(rows, schema=OBSERVATIONS_SCHEMA, orient="row")
+
+
 @pytest.fixture
 def examples(config: Config) -> Examples:
     # Supply input frames in the order returned by load_inputs. Give one example for each set of
     # parameters that changes which bars are used, and every supported detector direction.
     series = "BTC.spot.bitstamp"
+    onchain = "BTC.onchain.coinmetrics"
     weekly = _random_walk(config.settings.seed, 256, timedelta(weeks=1))
     daily = _random_walk(config.settings.seed, 1024, timedelta(days=1))
+    cost_basis_bars = weekly.head(120)
+    cost_basis = _cost_basis_observations(cost_basis_bars, onchain, config.settings.seed)
     return {
         "signals": {
             "donalt.range_reclaim@1": [
@@ -89,6 +119,9 @@ def examples(config: Config) -> Examples:
                 )
                 for lower, upper in ((25, 75), (15, 85))
             ],
+            "check.realised_price_filter@1": [
+                SignalExample({}, series, "1w", {series: cost_basis_bars, onchain: cost_basis}),
+            ],
         },
         # The cycle-low detector only defines the low direction.
         "detectors": {"cycle.low_15d@1": [DetectorExample(daily, "low")]},
@@ -96,7 +129,11 @@ def examples(config: Config) -> Examples:
 
 
 def test_all_registrations_have_examples(examples: Examples) -> None:
-    assert set(SIGNALS) == {"donalt.range_reclaim@1", "camel.cycle_low_window@1"}
+    assert set(SIGNALS) == {
+        "donalt.range_reclaim@1",
+        "camel.cycle_low_window@1",
+        "check.realised_price_filter@1",
+    }
     assert set(DETECTORS) == {"cycle.low_15d@1"}
     missing_signals = sorted(name for name in SIGNALS if not examples["signals"].get(name))
     missing_detectors = sorted(name for name in DETECTORS if not examples["detectors"].get(name))
