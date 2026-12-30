@@ -4,6 +4,7 @@ import polars as pl
 import pytest
 
 from tt.chartbook.chart import anchor_from_box, build_figure, parse_targets
+from tt.chartbook.overlays import CycleLow, Overlay, OverlayChoice, SignalPoint
 from tt.chartbook.scenarios import Anchor, Target
 from tt.store.curate import BARS_SCHEMA
 
@@ -124,6 +125,145 @@ def test_build_figure_with_other_anchor_types(weekly: pl.DataFrame) -> None:
     assert level["name"] == "L2"
     assert level["x"] == [SECOND, LAST]
     assert level["y"] == [115, 115]
+    (window,) = figure.layout.shapes
+    assert (window.name, window.x0, window.x1) == ("W1", FIRST, SECOND)
+    assert (window.yref, window.y0, window.y1) == ("paper", 0, 1)
+
+
+@pytest.mark.parametrize("x", [[FIRST, SECOND], [SECOND, FIRST]])
+def test_window_from_box_uses_times_only(x: list[datetime]) -> None:
+    assert anchor_from_box({"x": x}, "window", "W1", "Window", y_log=True) == Anchor(
+        "W1", "window", "Window", FIRST, None, SECOND
+    )
+
+
+def test_zero_width_window_from_box_is_refused() -> None:
+    with pytest.raises(ValueError, match="Window requires distinct times"):
+        anchor_from_box({"x": [FIRST, FIRST], "y": [95, 105]}, "window", "W1", "", y_log=False)
+
+
+@pytest.mark.parametrize("verdict", ["unvalidated", "supported (dev)"])
+def test_range_reclaim_overlay(weekly: pl.DataFrame, verdict: str) -> None:
+    expiry = LAST + timedelta(weeks=3)
+    choice = OverlayChoice("F0003", "v1", "donalt.range_reclaim@1", {}, "", "1w", 3, None)
+    point = SignalPoint(
+        AS_OF,
+        LAST,
+        LAST + timedelta(weeks=1),
+        True,
+        (("range_high", 130), ("reclaim_bar_low", 119)),
+        None,
+        expiry,
+    )
+    overlay = Overlay(choice, (point,), ())
+    label = f"F0003 v1 · range reclaim · {verdict}"
+
+    def build():
+        return build_figure(
+            weekly,
+            [],
+            snapshot_id=SNAPSHOT_ID,
+            title=TITLE,
+            log_scale=False,
+            overlay=overlay,
+            overlay_label=label,
+        )
+
+    figure = build()
+    marker, high, low = figure.to_dict()["data"][2:]
+    assert (marker["mode"], marker["x"], marker["y"]) == ("markers", [LAST], [121])
+    assert marker["name"] == label and marker["showlegend"]
+    assert label in figure.layout.title.text
+    assert (high["mode"], high["x"], high["y"]) == ("lines", [LAST, expiry], [130, 130])
+    assert (low["mode"], low["x"], low["y"]) == ("lines", [LAST, expiry], [119, 119])
+    start, end = figure.layout.xaxis.range
+    assert start <= FIRST < LAST < expiry <= end
+    assert figure.to_json() == build().to_json()
+
+
+def test_cycle_overlay_and_owner_window(weekly: pl.DataFrame) -> None:
+    choice = OverlayChoice("F0002", "v1", "camel.cycle_low_window@1", {}, "", "1d", None, 15)
+    method_end = LAST + timedelta(weeks=2)
+    owner_end = method_end + timedelta(days=5)
+    low = CycleLow(FIRST, SECOND, 98, AS_OF)
+    point = SignalPoint(AS_OF, LAST, AS_OF, True, (), (LAST, method_end), owner_end)
+    overlay = Overlay(choice, (point,), (low,))
+    window = Anchor("W1", "window", "Owner window", SECOND, None, owner_end)
+    figure = build_figure(
+        weekly,
+        [window],
+        snapshot_id=SNAPSHOT_ID,
+        title=TITLE,
+        log_scale=True,
+        overlay=overlay,
+        overlay_label="F0002 v1 · cycle lows · unvalidated",
+    )
+
+    (marker,) = figure.to_dict()["data"][2:]
+    assert (marker["mode"], marker["x"], marker["y"]) == ("markers", [FIRST], [98])
+    owner, method = figure.layout.shapes
+    assert (owner.x0, owner.x1, owner.yref, owner.y0, owner.y1) == (
+        SECOND,
+        owner_end,
+        "paper",
+        0,
+        1,
+    )
+    assert (method.x0, method.x1, method.yref, method.y0, method.y1) == (
+        LAST,
+        method_end,
+        "paper",
+        0,
+        1,
+    )
+    assert owner.fillcolor != method.fillcolor
+    assert figure.layout.xaxis.range[1] >= owner_end
+
+
+def test_cost_basis_line_and_merged_bands_with_gap(weekly: pl.DataFrame) -> None:
+    week = timedelta(weeks=1)
+    bars = pl.concat([weekly, weekly.with_columns(pl.col("bar_start", "bar_end") + 3 * week)])
+    choice = OverlayChoice("F0001", "v1", "check.realised_price_filter@1", {}, "", "1w", 4, None)
+    points = tuple(
+        SignalPoint(
+            start + week + timedelta(minutes=5),
+            start,
+            start + week,
+            above,
+            (("realised_price", price),),
+            None,
+            start + 5 * week,
+        )
+        for start, above, price in (
+            (FIRST, True, 90),
+            (SECOND, True, 95),
+            (FIRST + 3 * week, True, 98),
+            (FIRST + 4 * week, False, 120),
+            (FIRST + 5 * week, False, 125),
+        )
+    )
+    figure = build_figure(
+        bars,
+        [],
+        snapshot_id=SNAPSHOT_ID,
+        title=TITLE,
+        log_scale=False,
+        overlay=Overlay(choice, points, ()),
+        overlay_label="F0001 v1 · cost basis · unvalidated",
+    )
+
+    (line,) = figure.to_dict()["data"][2:]
+    assert line["mode"] == "lines"
+    assert line["connectgaps"] is False
+    assert line["x"] == [FIRST, SECOND, None, FIRST + 3 * week, FIRST + 4 * week, FIRST + 5 * week]
+    assert line["y"] == [90, 95, None, 98, 120, 125]
+    above, after_gap, below = figure.layout.shapes
+    assert [(band.x0, band.x1, band.yref, band.y0, band.y1) for band in figure.layout.shapes] == [
+        (FIRST, LAST, "paper", 0, 1),
+        (FIRST + 3 * week, FIRST + 4 * week, "paper", 0, 1),
+        (FIRST + 4 * week, FIRST + 6 * week, "paper", 0, 1),
+    ]
+    assert above.fillcolor == after_gap.fillcolor != below.fillcolor
 
 
 def test_zone_from_box_sorts_times_and_prices() -> None:

@@ -22,21 +22,28 @@ SERIES = "BTC.spot.bitstamp"
 AS_OF = datetime(2021, 5, 10, 0, 5, tzinfo=UTC)
 
 
-def publish(data_root: Path, snapshot_id: str, weeks: int) -> None:
+def publish(
+    data_root: Path,
+    snapshot_id: str,
+    weeks: int,
+    *,
+    start: datetime = datetime(2021, 4, 5, tzinfo=UTC),
+    closes: dict[int, int] | None = None,
+) -> None:
     path = data_root / "curated/snapshots" / snapshot_id
     path.mkdir(parents=True)
     rows = []
     for index in range(weeks):
-        start = datetime(2021, 4, 5, tzinfo=UTC) + timedelta(weeks=index)
-        end = start + timedelta(weeks=1)
-        close = 100 + index
+        bar_start = start + timedelta(weeks=index)
+        end = bar_start + timedelta(weeks=1)
+        close = 100 + index if closes is None else closes.get(index, 100)
         rows.append(
             {
                 "series_id": SERIES,
                 "timeframe": "1w",
-                "bar_start": start,
+                "bar_start": bar_start,
                 "bar_end": end,
-                "label_date": start.date(),
+                "label_date": bar_start.date(),
                 "open": close - 1,
                 "high": close + 1,
                 "low": close - 2,
@@ -96,11 +103,14 @@ def replay() -> AppTest:
     return page.radio(key="mode").set_value("Replay").run()
 
 
-def assert_candles(page: AppTest, count: int) -> None:
+def chart_spec(page: AppTest) -> dict:
     assert not page.exception
     (chart,) = page.get("plotly_chart")
-    spec = json.loads(cast(UnknownElement, chart).proto.spec)
-    assert len(spec["data"][0]["x"]) == count
+    return json.loads(cast(UnknownElement, chart).proto.spec)
+
+
+def assert_candles(page: AppTest, count: int) -> None:
+    assert len(chart_spec(page)["data"][0]["x"]) == count
 
 
 def assert_hidden(page: AppTest, hidden: int) -> None:
@@ -115,6 +125,80 @@ def test_draw_defaults(repo: Path) -> None:
     assert page.radio(key="timeframe").value == "1w"
     assert page.checkbox(key="log_scale").value is True
     assert len(page.get("plotly_chart")) == 1
+
+
+def test_method_selection_and_chart_cutoff(repo: Path) -> None:
+    publish(repo / "data", "reclaim", 8, closes={6: 90, 7: 101})
+    page = AppTest.from_file(str(APP)).run()
+    baseline = chart_spec(page)
+    method = page.sidebar.selectbox(key="overlay_method")
+    assert method.value == "None"
+    assert method.options == [
+        "None",
+        "F0001 v1 · cost basis · unvalidated",
+        "F0003 v1 · range reclaim · unvalidated",
+        "F0003 v2 · range reclaim · unvalidated",
+    ]
+    method.set_value("F0003 v1").run()
+    marker, high, low = chart_spec(page)["data"][2:]
+    assert marker["name"] == "F0003 v1 · range reclaim · unvalidated"
+    assert (marker["x"], marker["y"]) == (["2021-05-24T00:00:00+00:00"], [101])
+    assert high["y"] == [101, 101]
+    assert low["y"] == [99, 99]
+
+    page.date_input(key="as_of_date").set_value(date(2021, 5, 30)).run()
+    assert_candles(page, 7)
+    assert all(not any(trace["x"]) for trace in chart_spec(page)["data"][2:])
+
+    page.date_input(key="as_of_date").set_value(date(2021, 5, 31)).run()
+    page.sidebar.selectbox(key="overlay_method").set_value("None").run()
+    assert chart_spec(page) == baseline
+
+    page.sidebar.selectbox(key="overlay_method").set_value("F0003 v1").run()
+    page.sidebar.radio(key="timeframe").set_value("1d").run()
+    method = page.sidebar.selectbox(key="overlay_method")
+    assert method.value == "None"
+    assert method.options == [
+        "None",
+        "F0002 v1 · cycle lows · unvalidated",
+        "F0002 v2 · cycle lows · unvalidated",
+    ]
+    page.sidebar.radio(key="timeframe").set_value("1w").run()
+    assert page.sidebar.selectbox(key="overlay_method").value == "None"
+    assert chart_spec(page) == baseline
+
+
+def test_chart_keeps_holdout_prices_and_hides_holdout_method_items(repo: Path) -> None:
+    start = datetime(2021, 10, 4, tzinfo=UTC)
+    # Each isolated close below the flat range is followed by a reclaim.
+    dips = (6, 40, 92, 144, 196, 230)
+    publish(
+        repo / "data",
+        "spans-holdout",
+        232,
+        start=start,
+        closes={index: close for dip in dips for index, close in ((dip, 90), (dip + 1, 101))},
+    )
+    page = AppTest.from_file(str(APP)).run()
+    page.sidebar.selectbox(key="overlay_method").set_value("F0003 v1").run()
+    assert_candles(page, 232)
+    price, _, marker, *levels = chart_spec(page)["data"]
+    assert price["x"] == [(start + timedelta(weeks=i)).isoformat() for i in range(232)]
+    expected = [(start + timedelta(weeks=i)).isoformat() for i in (7, 231)]
+    assert marker["x"] == expected
+    assert [line["x"][0] for line in levels] == [expected[0]] * 2 + [expected[1]] * 2
+    assert not [entry for entry in page.caption if "hidden" in entry.value]
+
+
+def test_broken_family_file_leaves_chart_available(repo: Path) -> None:
+    path = next((repo / "config/families").glob("F0003-*.yaml"))
+    path.write_text("id: [", encoding="utf-8")
+    page = AppTest.from_file(str(APP)).run()
+
+    assert_candles(page, 10)
+    assert page.sidebar.selectbox(key="overlay_method").options == ["None"]
+    (error,) = page.sidebar.error
+    assert path.name in error.value
 
 
 def test_save_without_anchors(
@@ -203,6 +287,61 @@ def test_box_drawings_and_alternate_branch(
     assert saved.branches[0].targets == (Target(anchor_id="L1"), Target(price=120))
     assert saved.branches[1].invalidation == Invalidation("high", "above", "1w", anchor_id="L1")
     assert saved.branches[1].targets == (Target(price=125), Target(price=130))
+
+
+def test_draw_save_and_reload_window(
+    repo: Path, store: ScenarioStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = st.plotly_chart
+    boxes = []
+
+    def plotly_chart(*args, **kwargs):
+        event = original(*args, **kwargs)
+        if kwargs.get("key") == "draw_chart":
+            return {"selection": {"box": boxes}}
+        return event
+
+    monkeypatch.setattr(st, "plotly_chart", plotly_chart)
+    page = AppTest.from_file(str(APP)).run()
+    boxes.append({"x": ["2021-04-05", "2021-04-12"], "y": [80, 90]})
+    page.run().button(key="FormSubmitter:add_anchor-Add drawing").click().run()
+    boxes[0] = {"x": ["2021-05-10 03:00", "2021-05-12 11:00"], "y": [100, 100]}
+    page.run().radio(key="anchor_kind").set_value("window")
+    assert page.date_input(key="anchor_start").value == date(2021, 5, 10)
+    assert page.date_input(key="anchor_end").value == date(2021, 5, 12)
+    page.date_input(key="anchor_start").set_value(date(2021, 5, 9))
+    page.date_input(key="anchor_end").set_value(date(2021, 7, 1))
+    page.text_input(key="anchor_label").set_value("Watch")
+    page.button(key="FormSubmitter:add_anchor-Add drawing").click().run()
+
+    window = Anchor(
+        "W1",
+        "window",
+        "Watch",
+        datetime(2021, 5, 9, tzinfo=UTC),
+        None,
+        datetime(2021, 7, 2, tzinfo=UTC),
+    )
+    assert page.session_state["draft_anchors"][1] == window
+    assert page.selectbox(key="primary_ref").options == ["price", "Z1"]
+    page.selectbox(key="primary_ref").set_value("Z1")
+    page.text_input(key="primary_targets").set_value("W1")
+    page.button(key="FormSubmitter:scenario-Save scenario").click().run()
+    assert any("W1" in error.value and "window" in error.value for error in page.error)
+    assert store.list() == []
+
+    page.text_input(key="primary_targets").set_value("120")
+    page.button(key="FormSubmitter:scenario-Save scenario").click().run()
+    assert not page.exception
+    assert [anchor.anchor_id for anchor in store.get("S0001").anchors] == ["Z1", "W1"]
+    assert store.get("S0001").anchors[1] == window
+    (saved_window,) = [
+        shape for shape in chart_spec(replay())["layout"]["shapes"] if shape.get("name") == "W1"
+    ]
+    assert (saved_window["x0"], saved_window["x1"]) == (
+        "2021-05-09T00:00:00+00:00",
+        "2021-07-02T00:00:00+00:00",
+    )
 
 
 def test_save_with_empty_targets_says_what_is_missing(repo: Path, store: ScenarioStore) -> None:
@@ -314,6 +453,8 @@ def test_anchor_ids() -> None:
     drafts = [Anchor("Z1", "zone", "", None, 1), Anchor("L1", "level", "", None, 2)]
     assert next_anchor_id(drafts, "zone") == "Z2"
     assert next_anchor_id(drafts, "level") == "L2"
+    assert next_anchor_id(drafts, "window") == "W1"
+    assert next_anchor_id([Anchor("W1", "window", "", None, None)], "window") == "W2"
 
 
 def test_utc_dates_and_instrument(repo: Path) -> None:

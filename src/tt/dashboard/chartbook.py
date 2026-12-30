@@ -10,19 +10,25 @@ import polars as pl
 import streamlit as st
 
 from tt.access import DataAccess
-from tt.chartbook.chart import anchor_from_box, build_figure, parse_targets
+from tt.chartbook.chart import OVERLAY_METHOD_NAMES, anchor_from_box, build_figure, parse_targets
+from tt.chartbook.overlays import OverlayChoice, build_overlay, overlay_choices, overlay_label
 from tt.chartbook.replay import check_as_of, default_as_of, replay_window
 from tt.chartbook.scenarios import Anchor, Branch, Invalidation, Scenario, ScenarioStore
 from tt.config import Config, load_config
 from tt.paths import find_repo_root
+from tt.registry import Registry
+from tt.registry.families import FamilyError, family_path, load_family
+from tt.registry.reads import RegistryReader
+
+DrawingKind = Literal["zone", "level", "window"]
 
 
 def now() -> datetime:
     return datetime.now(UTC)
 
 
-def next_anchor_id(drafts: Sequence[Anchor], kind: Literal["zone", "level"]) -> str:
-    prefix = "Z" if kind == "zone" else "L"
+def next_anchor_id(drafts: Sequence[Anchor], kind: DrawingKind) -> str:
+    prefix = {"zone": "Z", "level": "L", "window": "W"}[kind]
     ids = {anchor.anchor_id for anchor in drafts}
     number = 1
     while f"{prefix}{number}" in ids:
@@ -60,39 +66,93 @@ def _anchor_form(
     box: Mapping[str, Sequence[str | float]], drafts: list[Anchor], log_scale: bool
 ) -> None:
     try:
-        # Streamlit reports box prices in price units even on a log axis.
-        zone = anchor_from_box(box, "zone", next_anchor_id(drafts, "zone"), "", y_log=False)
-        level = anchor_from_box(box, "level", next_anchor_id(drafts, "level"), "", y_log=False)
+        window = anchor_from_box(box, "window", next_anchor_id(drafts, "window"), "", y_log=False)
     except ValueError as error:
         st.error(str(error))
         return
 
     if st.session_state.get("anchor_box") != (box, log_scale):
         st.session_state["anchor_box"] = (box, log_scale)
-        for key in ("anchor_kind", "anchor_label", "anchor_low", "anchor_high", "anchor_price"):
+        for key in (
+            "anchor_kind",
+            "anchor_label",
+            "anchor_low",
+            "anchor_high",
+            "anchor_price",
+            "anchor_start",
+            "anchor_end",
+        ):
             st.session_state.pop(key, None)
 
+    # Streamlit reports box prices in price units even on a log axis.
+    prices: dict[DrawingKind, Anchor] = {}
+    for kind in ("zone", "level"):
+        try:
+            prices[kind] = anchor_from_box(box, kind, next_anchor_id(drafts, kind), "", y_log=False)
+        except ValueError:
+            # A time window only needs the horizontal extent of the selection.
+            pass
+    zone, level = prices.get("zone"), prices.get("level")
+    assert window.time_1 is not None and window.time_2 is not None
+
     with st.form(key="add_anchor"):
-        kind = st.radio("Drawing type", ("zone", "level"), key="anchor_kind", horizontal=True)
+        kind = st.radio(
+            "Drawing type", ("zone", "level", "window"), key="anchor_kind", horizontal=True
+        )
         label = st.text_input("Drawing label", key="anchor_label")
-        low = st.number_input("Zone low", value=zone.price_1, key="anchor_low", format="%.8g")
-        high = st.number_input("Zone high", value=zone.price_2, key="anchor_high", format="%.8g")
+        low = st.number_input(
+            "Zone low", value=zone.price_1 if zone else None, key="anchor_low", format="%.8g"
+        )
+        high = st.number_input(
+            "Zone high", value=zone.price_2 if zone else None, key="anchor_high", format="%.8g"
+        )
         price = st.number_input(
-            "Level price", value=level.price_1, key="anchor_price", format="%.8g"
+            "Level price", value=level.price_1 if level else None, key="anchor_price", format="%.8g"
+        )
+        start = st.date_input(
+            "Window start (UTC)",
+            window.time_1.date(),
+            min_value=date.min,
+            max_value=date.max,
+            key="anchor_start",
+        )
+        end = st.date_input(
+            "Window end (UTC, inclusive)",
+            window.time_2.date(),
+            min_value=date.min,
+            max_value=date.max - timedelta(days=1),
+            key="anchor_end",
         )
         submitted = st.form_submit_button("Add drawing")
 
     if submitted:
-        if kind == "zone":
+        if kind == "window":
+            if start > end:
+                st.error("Window end date must be on or after its start date")
+                return
+            anchor = replace(
+                window,
+                label=label,
+                time_1=datetime.combine(start, time.min, tzinfo=UTC),
+                time_2=datetime.combine(end + timedelta(days=1), time.min, tzinfo=UTC),
+            )
+        elif kind == "zone":
             if low is None or high is None or low >= high:
                 st.error("Zone requires a low price below its high price")
                 return
-            anchor = replace(zone, label=label, price_1=low, price_2=high)
+            anchor = replace(
+                window,
+                anchor_id=next_anchor_id(drafts, "zone"),
+                type="zone",
+                label=label,
+                price_1=low,
+                price_2=high,
+            )
         else:
             if price is None:
                 st.error("Level requires a price")
                 return
-            anchor = replace(level, label=label, price_1=price)
+            anchor = Anchor(next_anchor_id(drafts, "level"), "level", label, window.time_1, price)
         st.session_state["draft_anchors"] = [*drafts, anchor]
         st.session_state.pop("anchor_box", None)
         st.rerun()
@@ -105,10 +165,11 @@ class _BranchForm:
     targets: str
     expiry: date
     anchor_ids: tuple[str, ...]
+    window_ids: tuple[str, ...]
 
     def build(self, *, primary: bool) -> Branch:
         try:
-            targets = parse_targets(self.targets, self.anchor_ids)
+            targets = parse_targets(self.targets, self.anchor_ids, window_ids=self.window_ids)
         except ValueError as error:
             kind = "Primary" if primary else "Alternate"
             raise ValueError(f"{kind} branch: {error}") from None
@@ -116,7 +177,12 @@ class _BranchForm:
 
 
 def _branch_fields(
-    prefix: str, timeframe: str, refs: list[str], expiry: date, default_price: float
+    prefix: str,
+    timeframe: str,
+    refs: list[str],
+    expiry: date,
+    default_price: float,
+    window_ids: tuple[str, ...],
 ) -> _BranchForm:
     label = st.text_input("Branch label", value=prefix, key=f"{prefix}_label")
     fields: tuple[Literal["close", "high", "low"], ...] = ("close", "high", "low")
@@ -139,7 +205,7 @@ def _branch_fields(
         else Invalidation(field, op, timeframe, anchor_id=ref)
     )
     anchor_ids = tuple(ref for ref in refs if ref != "price")
-    return _BranchForm(label, invalidation, targets, expiry_date, anchor_ids)
+    return _BranchForm(label, invalidation, targets, expiry_date, anchor_ids, window_ids)
 
 
 def _scenario_form(
@@ -155,7 +221,8 @@ def _scenario_form(
 ) -> None:
     previous_snapshot = st.session_state.get("draw_snapshot")
     st.session_state["draw_snapshot"] = snapshot_id
-    refs = ["price", *(anchor.anchor_id for anchor in drafts)]
+    refs = ["price", *(anchor.anchor_id for anchor in drafts if anchor.type != "window")]
+    window_ids = tuple(anchor.anchor_id for anchor in drafts if anchor.type == "window")
     expiry = as_of.date() + timedelta(days=90)
     if st.session_state.get("default_expiry") != expiry:
         st.session_state["default_expiry"] = expiry
@@ -170,10 +237,12 @@ def _scenario_form(
         method = st.text_input("Method", value="manual", key="method")
         thesis = st.text_area("Thesis", key="thesis")
         st.subheader("Primary branch")
-        primary = _branch_fields("primary", timeframe, refs, expiry, default_price)
+        primary = _branch_fields("primary", timeframe, refs, expiry, default_price, window_ids)
         with st.expander("Alternate branch"):
             add_alternate = st.checkbox("Save alternate branch", key="add_alternate")
-            alternate = _branch_fields("alternate", timeframe, refs, expiry, default_price)
+            alternate = _branch_fields(
+                "alternate", timeframe, refs, expiry, default_price, window_ids
+            )
         submitted = st.form_submit_button("Save scenario")
 
     if submitted:
@@ -207,14 +276,52 @@ def _scenario_form(
             st.rerun()
 
 
+def _method_picker(
+    root: Path, access: DataAccess, series_id: str, timeframe: str
+) -> tuple[OverlayChoice, str] | None:
+    methods: dict[str, tuple[OverlayChoice, str]] = {}
+    try:
+        choices = overlay_choices(root, series_id, timeframe)
+        if choices:
+            reader = RegistryReader(Registry(access.data_root / "tt.duckdb"), access.mode)
+            families = {
+                family_id: load_family(family_path(root, family_id))
+                for family_id in dict.fromkeys(choice.family_id for choice in choices)
+            }
+            for choice in choices:
+                family = families[choice.family_id]
+                variant = next(item for item in family.variants if item.id == choice.variant_id)
+                key = f"{choice.family_id} {choice.variant_id}"
+                name = OVERLAY_METHOD_NAMES[choice.signal]
+                methods[key] = (
+                    choice,
+                    f"{key} · {name} · {overlay_label(reader, family, variant)}",
+                )
+    except FamilyError as error:
+        st.sidebar.error(str(error))
+        methods.clear()
+
+    options = ["None", *methods]
+    if st.session_state.get("overlay_method") not in options:
+        st.session_state.pop("overlay_method", None)
+    selected = st.sidebar.selectbox(
+        "Method",
+        options,
+        key="overlay_method",
+        format_func=lambda key: methods[key][1] if key in methods else key,
+    )
+    return methods.get(selected)
+
+
 def _draw(
     config: Config,
     store: ScenarioStore,
     bars: pl.DataFrame,
     series_id: str,
     timeframe: str,
-    snapshot_id: str,
+    access: DataAccess,
     log_scale: bool,
+    method: tuple[OverlayChoice, str] | None,
 ) -> None:
     saved = st.session_state.pop("saved_scenario", None)
     if saved is not None:
@@ -243,13 +350,24 @@ def _draw(
         st.error(str(error))
         return
 
+    overlay = None
+    label = None
+    if method is not None:
+        choice, label = method
+        try:
+            overlay = build_overlay(access, config, choice, as_of)
+        except (FileNotFoundError, ValueError) as error:
+            st.sidebar.error(str(error))
+
     drafts: list[Anchor] = st.session_state["draft_anchors"]
     figure = build_figure(
         visible,
         drafts,
-        snapshot_id=snapshot_id,
+        snapshot_id=access.snapshot_id,
         title=f"{series_id} {timeframe}",
         log_scale=log_scale,
+        overlay=overlay,
+        overlay_label=label,
     )
     event = st.plotly_chart(figure, key="draw_chart", on_select="rerun", selection_mode="box")
     boxes = event["selection"]["box"]
@@ -263,7 +381,7 @@ def _draw(
     _scenario_form(
         config,
         store,
-        snapshot_id=snapshot_id,
+        snapshot_id=access.snapshot_id,
         as_of=as_of,
         series_id=series_id,
         timeframe=timeframe,
@@ -381,4 +499,5 @@ def render() -> None:
         selected_bars = bars.filter(
             (pl.col("series_id") == series_id) & (pl.col("timeframe") == timeframe)
         )
-        _draw(config, store, selected_bars, series_id, timeframe, access.snapshot_id, log_scale)
+        method = _method_picker(root, access, series_id, timeframe)
+        _draw(config, store, selected_bars, series_id, timeframe, access, log_scale, method)
