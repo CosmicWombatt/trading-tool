@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from shutil import copytree
@@ -118,8 +119,8 @@ def recorded_response(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, json=[])
 
 
-def invoke(command: str) -> Result:
-    return CliRunner().invoke(cli.app, ["data", command])
+def invoke(command: str, *options: str) -> Result:
+    return CliRunner().invoke(cli.app, ["data", command, *options])
 
 
 @pytest.fixture
@@ -225,6 +226,58 @@ def test_update_with_one_source_failing(repo: Path, monkeypatch: pytest.MonkeyPa
     result = invoke("status")
     assert result.exit_code == 0
     assert f"fetch failing: {COINBASE}" in result.stdout
+
+
+def test_verbose_update_reports_each_step(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FRED_API_KEY", "test-fred-key")
+    slept: list[float] = []
+    monkeypatch.setattr(cli.time, "sleep", slept.append)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.exchange.coinbase.com":
+            return httpx.Response(500)
+        return recorded_response(request)
+
+    def make_client(intervals: dict[str, float], sleep: Callable[[float], None]) -> HttpClient:
+        # A stopped clock makes every throttled request wait its full interval.
+        return HttpClient(
+            httpx.MockTransport(respond), min_interval_s=intervals, clock=lambda: 0.0, sleep=sleep
+        )
+
+    monkeypatch.setattr(cli, "make_client", make_client)
+    result = invoke("update", "--verbose")
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+
+    config = load_config(repo)
+    bar_series = [s for instrument in config.instruments.values() for s in instrument.series]
+    series_ids = [*bar_series, *sorted(config.observations)]
+    headers = [line for line in lines if line.startswith("[")]
+    assert [line.split()[1] for line in headers] == series_ids
+    assert headers[0].startswith(f"[1/{len(series_ids)}] ")
+    assert headers[-1].startswith(f"[{len(series_ids)}/{len(series_ids)}] ")
+
+    bitstamp = lines[lines.index(f"[1/{len(series_ids)}] {BITSTAMP} from bitstamp") :]
+    assert bitstamp[1] == "  fetching 2013-01-01 to 2026-11-30"
+    assert bitstamp[2].startswith("  saved file 1 (")
+    assert any(line.startswith("  failed after 0 files: HTTP 500 for https://") for line in lines)
+    assert sum(line.startswith("  done, ") for line in lines) == len(series_ids) - 1
+
+    # Coinbase retries wait 2, 4 and 8 seconds; waits too short to notice are not printed.
+    for seconds in (2, 4, 8):
+        assert f"  waiting {seconds} seconds before the next request" in lines
+    assert sum(line.startswith("  waiting") for line in lines) == sum(s >= 2 for s in slept)
+
+    building = lines.index("building, checking and publishing the snapshot")
+    assert building > lines.index(headers[-1])
+    assert lines[building + 1].startswith("published snapshot ")
+    assert "test-fred-key" not in result.output
+
+
+def test_update_is_quiet_by_default(repo: Path, mock_http: list[httpx.Request]) -> None:
+    result = invoke("update")
+    assert result.exit_code == 0, result.output
+    assert result.stdout.startswith("published snapshot ")
 
 
 def test_failed_refresh_keeps_snapshot(
