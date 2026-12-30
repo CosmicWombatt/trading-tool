@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tt.config import ConfigError, content_hash, load_config, load_secrets
+from tt.config import ConfigError, content_hash, load_config, load_secrets, load_settings
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BITSTAMP = "BTC.spot.bitstamp"
@@ -38,7 +38,7 @@ def test_load_real_config() -> None:
     assert btc.session.open == time.min
     assert btc.session.close is None
     assert btc.cross_check == ((BITSTAMP, COINBASE),)
-    assert btc.fill_series == COINBASE
+    assert btc.fill_series == BITSTAMP
     assert btc.history_start == date(2013, 1, 1)
     assert btc.timeframes == ("1d", "1w", "1M")
     assert config.curation.bar_delay_minutes == {
@@ -55,6 +55,11 @@ def test_load_real_config() -> None:
     assert config.settings.holdout_start == date(2022, 1, 1)
     assert config.settings.holdout_end == date(2025, 12, 31)
     assert config.settings.stale_after_hours == 36
+    assert config.settings.execution_delay_minutes == 0
+    assert config.settings.cost_stress == (1, 2, 3)
+    assert config.settings.costs_bps[BITSTAMP] == 25
+    assert config.settings.costs_bps["XAU.tradable.GLD"] == 5
+    assert config.settings.costs_bps["ASX200.tradable.STW"] == 10
     assert config.calendars["24x7"] == frozenset()
     assert config.bar_calendar("24x7").weekdays == frozenset(range(7))
 
@@ -157,7 +162,7 @@ def test_cross_check_requires_matching_series(
     ("old", "new", "key"),
     [
         (f"[{BITSTAMP},", "[BTC.spot.unknown,", "cross_check"),
-        (f"fill_series: {COINBASE}", "fill_series: BTC.spot.unknown", "fill_series"),
+        (f"fill_series: {BITSTAMP}", "fill_series: BTC.spot.unknown", "fill_series"),
     ],
 )
 def test_unknown_series_reference(config_root: Path, old: str, new: str, key: str) -> None:
@@ -167,6 +172,17 @@ def test_unknown_series_reference(config_root: Path, old: str, new: str, key: st
     assert "instruments.yaml" in str(error.value)
     assert key in str(error.value)
     assert "BTC.spot.unknown" in str(error.value)
+
+
+def test_futures_fill_series_rejected(config_root: Path) -> None:
+    replace_config(
+        config_root,
+        "instruments.yaml",
+        "fill_series: XAU.tradable.GLD",
+        "fill_series: XAU.futures.GC",
+    )
+    with pytest.raises(ConfigError, match=r"instruments\.yaml.*fill_series.*futures"):
+        load_config(config_root)
 
 
 def test_unknown_calendar(config_root: Path) -> None:
@@ -187,6 +203,83 @@ def test_invalid_yaml_date_names_the_key(config_root: Path) -> None:
         load_config(config_root)
     assert "settings.yaml" in str(error.value)
     assert "start" in str(error.value)
+
+
+def test_load_settings_without_other_config(tmp_path: Path) -> None:
+    directory = tmp_path / "config"
+    directory.mkdir()
+    (directory / "settings.yaml").write_text(
+        "holdout: {start: 2022-01-01, end: 2025-12-31}\n"
+        "stale_after_hours: 36\nseed: 1\nexecution_delay_minutes: 59\n"
+        "cost_stress: [1, 4]\ncosts_bps: {BTC.spot.bitstamp: 0, XAU.tradable.GLD: 2499.5}\n",
+        encoding="utf-8",
+    )
+    settings = load_settings(tmp_path)
+    assert settings.execution_delay_minutes == 59
+    assert settings.cost_stress == (1, 4)
+    assert settings.costs_bps == {BITSTAMP: 0.0, "XAU.tradable.GLD": 2499.5}
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("execution_delay_minutes", None),
+        ("execution_delay_minutes", "-1"),
+        ("execution_delay_minutes", "true"),
+        ("execution_delay_minutes", "1.5"),
+        ("execution_delay_minutes", '"1"'),
+        ("cost_stress", None),
+        ("cost_stress", "1"),
+        ("cost_stress", "[]"),
+        ("cost_stress", "[1, 0]"),
+        ("cost_stress", "[1, -2]"),
+        ("cost_stress", "[true, 2]"),
+        ("cost_stress", "[1, 2.0]"),
+        ("cost_stress", '[1, "2"]'),
+        ("cost_stress", "[1, 2, 2]"),
+        ("cost_stress", "[1, 3, 2]"),
+        ("cost_stress", "[2, 3]"),
+        ("costs_bps", None),
+        ("costs_bps", "[]"),
+        ("costs_bps", "{true: 5}"),
+    ],
+)
+def test_invalid_execution_settings(config_root: Path, key: str, value: str | None) -> None:
+    path = config_root / "config/settings.yaml"
+    content = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if value is None:
+        del content[key]
+    else:
+        content[key] = yaml.safe_load(value)
+    path.write_text(yaml.safe_dump(content), encoding="utf-8")
+    with pytest.raises(ConfigError, match=rf"settings\.yaml.*{key}"):
+        load_settings(config_root)
+
+
+@pytest.mark.parametrize("cost", ["-0.01", "true", '"25"', ".nan", ".inf", "-.inf", "2500", "2501"])
+def test_invalid_cost(config_root: Path, cost: str) -> None:
+    replace_config(config_root, "settings.yaml", "[1, 2, 3]", "[1, 4]")
+    replace_config(config_root, "settings.yaml", f"{BITSTAMP}: 25", f"{BITSTAMP}: {cost}")
+    with pytest.raises(ConfigError, match=r"settings\.yaml.*costs_bps\.BTC\.spot\.bitstamp"):
+        load_settings(config_root)
+
+
+@pytest.mark.parametrize("series_id", ["BTC.spot.unknown", "AUDUSD.spot.fred"])
+def test_cost_requires_configured_bar_series(config_root: Path, series_id: str) -> None:
+    replace_config(config_root, "settings.yaml", "costs_bps:", f"costs_bps:\n  {series_id}: 1")
+    with pytest.raises(ConfigError, match=r"settings\.yaml.*costs_bps") as error:
+        load_config(config_root)
+    assert series_id in str(error.value)
+
+
+@pytest.mark.parametrize(("series_id", "cost"), [(BITSTAMP, 25), ("XAU.tradable.IAU", 5)])
+def test_fill_and_tradable_series_require_cost(
+    config_root: Path, series_id: str, cost: int
+) -> None:
+    replace_config(config_root, "settings.yaml", f"  {series_id}: {cost}\n", "")
+    with pytest.raises(ConfigError, match=r"settings\.yaml.*costs_bps") as error:
+        load_config(config_root)
+    assert series_id in str(error.value)
 
 
 def test_content_hash_golden_value(tmp_path: Path) -> None:

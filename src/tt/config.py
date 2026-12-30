@@ -145,6 +145,9 @@ class Settings:
     holdout_end: date
     stale_after_hours: int
     seed: int
+    execution_delay_minutes: int
+    cost_stress: tuple[int, ...]
+    costs_bps: dict[str, float]
 
 
 @dataclass(frozen=True)
@@ -255,7 +258,10 @@ class _ConfigFile:
     def number(self, value: object, key: str) -> float:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise self.error(key, "expected a number")
-        return float(value)
+        try:
+            return float(value)
+        except OverflowError as error:
+            raise self.error(key, "number is too large") from error
 
     def date(self, value: object, key: str) -> date:
         if isinstance(value, date) and not isinstance(value, datetime):
@@ -458,6 +464,8 @@ def _load_instrument(
     fill_series = file.string(data.get("fill_series"), f"{key}.fill_series")
     if fill_series not in series:
         raise file.error(f"{key}.fill_series", f"unknown series {fill_series!r}")
+    if series[fill_series].type in ("futures", "monthly_context"):
+        raise file.error(f"{key}.fill_series", f"{series[fill_series].type} cannot be filled")
 
     return Instrument(
         id=instrument_id,
@@ -598,8 +606,7 @@ def _load_curation(file: _ConfigFile) -> Curation:
     )
 
 
-def _load_settings(path: Path) -> Settings:
-    file = _ConfigFile(path)
+def _load_settings(file: _ConfigFile) -> Settings:
     holdout = file.mapping(file.data.get("holdout"), "holdout")
     start = file.date(holdout.get("start"), "holdout.start")
     end = file.date(holdout.get("end"), "holdout.end")
@@ -607,12 +614,35 @@ def _load_settings(path: Path) -> Settings:
         raise file.error("holdout.start", "must be on or before holdout.end")
     stale_after_hours = file.expect(file.data.get("stale_after_hours"), int, "stale_after_hours")
     seed = file.expect(file.data.get("seed"), int, "seed")
-    return Settings(start, end, stale_after_hours, seed)
+    delay = file.expect(file.data.get("execution_delay_minutes"), int, "execution_delay_minutes")
+    if delay < 0:
+        raise file.error("execution_delay_minutes", "must be at least 0")
+
+    stress_values = file.expect(file.data.get("cost_stress"), list, "cost_stress")
+    cost_stress = tuple(
+        file.positive_int(value, f"cost_stress[{index}]")
+        for index, value in enumerate(stress_values)
+    )
+    if not cost_stress or cost_stress[0] != 1:
+        raise file.error("cost_stress", "must start with 1")
+    if any(first >= second for first, second in pairwise(cost_stress)):
+        raise file.error("cost_stress", "must be strictly increasing")
+
+    cost_limit = 10000 / cost_stress[-1]
+    costs_bps = {}
+    for series_id, value in file.mapping(file.data.get("costs_bps"), "costs_bps").items():
+        key = f"costs_bps.{series_id}"
+        cost = file.number(value, key)
+        # Zero remains valid even if the cost limit underflows for a very large multiple.
+        if cost != 0 and not 0 < cost < cost_limit:
+            raise file.error(key, "must be finite, nonnegative and below 10000 / max(cost_stress)")
+        costs_bps[series_id] = cost
+    return Settings(start, end, stale_after_hours, seed, delay, cost_stress, costs_bps)
 
 
 def load_settings(root: Path) -> Settings:
     """Load settings under the given repository root."""
-    return _load_settings(root / "config/settings.yaml")
+    return _load_settings(_ConfigFile(root / "config/settings.yaml"))
 
 
 def load_config(root: Path) -> Config:
@@ -680,10 +710,24 @@ def load_config(root: Path) -> Config:
                     f"releases.cftc.backfills.{dataset}", "expected a configured CFTC dataset"
                 )
 
+    settings_file = _ConfigFile(directory / "settings.yaml")
+    settings = _load_settings(settings_file)
+    for series_id in settings.costs_bps:
+        if series_id not in bar_ids:
+            raise settings_file.error(f"costs_bps.{series_id}", "expected a configured bar series")
+    for instrument in instruments.values():
+        for series in instrument.series.values():
+            if series.id not in settings.costs_bps and (
+                series.id == instrument.fill_series or series.type == "tradable"
+            ):
+                raise settings_file.error(
+                    f"costs_bps.{series.id}", "required for fill and tradable series"
+                )
+
     return Config(
         instruments=instruments,
         curation=curation,
-        settings=_load_settings(directory / "settings.yaml"),
+        settings=settings,
         calendars={name: calendar.holidays for name, calendar in calendars.items()},
         observations=observations,
         calendar_from={name: calendar.first for name, calendar in calendars.items()},

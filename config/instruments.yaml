@@ -26,7 +26,7 @@ instruments:
         units: BTC
     cross_check:
       - [BTC.spot.bitstamp, BTC.spot.coinbase]
-    fill_series: BTC.spot.coinbase
+    fill_series: BTC.spot.bitstamp  # history from 2013; Coinbase starts 2015-07-20 (PRD §8)
   XAU:
     calendar: metals_spot
     session: { timezone: UTC, open: "00:00", close: "24:00" }

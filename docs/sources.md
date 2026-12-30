@@ -15,7 +15,7 @@ A source passes for a core series only when all four tests in PRD §4.3 pass:
 
 | Core series | Verdict | Primary | Fallback / cross-check | Series type |
 | --- | --- | --- | --- | --- |
-| BTC/USD | **Verified** | Bitstamp `btcusd` daily | Coinbase Exchange `BTC-USD` daily (cross-check from 2015-07-20) | `spot` (both); Coinbase also `tradable` for fills |
+| BTC/USD | **Verified** | Bitstamp `btcusd` daily | Coinbase Exchange `BTC-USD` daily (cross-check from 2015-07-20) | `spot` (both); both exchanges' closes usable as real fills, Bitstamp by default (PRD §8, Phase 2.2) |
 | Gold (XAU) | **Gap, resolved by owner decision** (see Gaps) | Dukascopy `XAUUSD` daily, terms risk accepted | Manual Dukascopy export; Yahoo GLD/IAU for fills; Yahoo `GC=F` context; World Bank monthly | `spot`; `tradable`; `futures`; `monthly_context` |
 | Silver (XAG) | **Gap, resolved by owner decision** | Dukascopy `XAGUSD` daily, terms risk accepted | Manual Dukascopy export; Yahoo SLV for fills; Yahoo `SI=F` context; World Bank monthly | `spot`; `tradable`; `futures`; `monthly_context` |
 | ASX 200 | **Gap, resolved by owner decision** | Yahoo `^AXJO`, terms risk accepted | Yahoo `STW.AX` (tradable) | `spot` (index); `tradable` |
