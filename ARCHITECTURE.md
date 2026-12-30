@@ -321,7 +321,7 @@ outcome: { kind: target_before_invalidation, series: BTC.spot.bitstamp, directio
 comparator: { kind: matched_random_events, match_on: [trend_state, vol_tercile], draws: 2000 }
 minimum_worthwhile_effect: 0.10      # hit-rate difference
 evidence_required: { q_value_max: 0.10, effect_ci_excludes: 0, min_independent_events: 10 }
-inspiration: "Owner observation of 2023 BTC price action"   # disclosed per PRD §8
+inspiration: "DonAlt's published level-reclaim method, not a particular 2022-2025 market move (owner, 2026-12-30)"   # disclosed per PRD §8
 registered_at: 2026-12-30
 start: 2013-01-01
 ```
