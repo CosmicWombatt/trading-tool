@@ -23,7 +23,7 @@ Every read of curated data goes through a data-access object that carries a mode
 | Environment | `uv` with committed `uv.lock` |
 | Dataframes | Polars (pandas only where a library needs it) |
 | Storage | Parquet snapshots + DuckDB (`data/tt.duckdb` for registry and scenarios) |
-| Statistics | statsmodels, SciPy, arch |
+| Statistics | NumPy, SciPy, statsmodels, arch (`docs/decisions/0005`) |
 | Charts | Plotly; drawing by box selection plus an edit form (§5.4, `docs/decisions/0004`) |
 | Dashboard | Streamlit |
 | Notebooks | marimo |
@@ -224,7 +224,7 @@ Native candles (1d, 1w, 1M), log or linear scale, overlays from signals and dete
 
 ### 5.3 Resolution and replay
 
-`tt scenarios resolve` evaluates open branches against bars with `available_at > as_of` from the current snapshot, in `live` mode, and records outcome, resolving bar and snapshot id. Replay loads the scenario's own snapshot through `DataAccess` pinned to that snapshot id, shows only bars with `available_at <= as_of`, and reveals the next bar (in `bar_start` order) per step. Phase 1c replay runs in `live` mode; Phase 2.1 adds the dev-mode guard for replay. Elliott Wave counts and other discretionary calls are scenarios: the platform scores their invalidation and target outcomes against a base rate (§7.3) but does not count waves.
+`tt scenarios resolve` evaluates open branches against bars after the scenario's `created_at` (PRD FR-C4) from the current snapshot, in `live` mode, and records outcome, resolving bar and snapshot id. Replay loads the scenario's own snapshot through `DataAccess` pinned to that snapshot id, shows only bars with `available_at <= as_of`, and reveals the next bar (in `bar_start` order) per step. Phase 1c replay runs in `live` mode; Phase 2.1 adds the dev-mode guard for replay. Elliott Wave counts and other discretionary calls are scenarios: the platform scores their invalidation and target outcomes against a base rate (§7.3) but does not count waves.
 
 ### 5.4 Drawing persistence (Phase 1c spike)
 
@@ -256,7 +256,7 @@ class Signal(Protocol):
     def compute(self, data: pl.DataFrame) -> pl.DataFrame: ...   # columns: available_at, value
 ```
 
-Output at time t depends only on rows with `available_at <= t`.
+Output at time t depends only on rows with `available_at <= t`. `event` signals add one column per price level a family may name as target or invalidation (e.g. `range_high`); `window` signals add `window_from` and `window_to`, in bars after the issue time (§7.3).
 
 ### 6.2 Look-ahead test (mandatory per signal)
 
@@ -307,7 +307,7 @@ signal: donalt.range_reclaim@1
 variants:                       # every variant to be evaluated, fixed up front
   - { id: v1, params: { min_range_weeks: 8,  reclaim_closes: 1 } }
   - { id: v2, params: { min_range_weeks: 12, reclaim_closes: 2 } }
-outcome: { kind: target_before_invalidation, target: range_high, invalidation: reclaim_bar_low, max_bars: 26 }
+outcome: { kind: target_before_invalidation, series: BTC.spot.bitstamp, direction: up, target: range_high, invalidation: reclaim_bar_low, max_bars: 26 }
 comparator: { kind: matched_random_events, match_on: [trend_state, vol_tercile], draws: 2000 }
 minimum_worthwhile_effect: 0.10      # hit-rate difference
 evidence_required: { q_value_max: 0.10, effect_ci_excludes: 0, min_independent_events: 20 }
@@ -315,7 +315,7 @@ inspiration: "Owner observation of 2023 BTC price action"   # disclosed per PRD 
 registered_at: 2026-12-10
 ```
 
-`tt families lock F0003` stores the file's SHA-256 (of its exact bytes) in the registry. Nothing can stop a file being edited on disk, so every command that uses a family (dev runs, replay, confirm) compares the file with its lock and refuses a locked family whose file changed: a change is a new family. Required fields: `id` (`F` and four digits, matching the file name prefix), `question`, `claim_type` (one of §7.3), `instrument`, `timeframe`, `signal`, `variants` (at least one, unique ids), `outcome`, `comparator` (with `kind`), `minimum_worthwhile_effect`, `evidence_required` (with `q_value_max`, `effect_ci_excludes`, `min_independent_events`) and `registered_at`; `inspiration` and `supersedes` are optional. Unknown keys are refused.
+`tt families lock F0003` stores the file's SHA-256 (of its exact bytes) in the registry. Nothing can stop a file being edited on disk, so every command that uses a family (dev runs, replay, confirm) compares the file with its lock and refuses a locked family whose file changed: a change is a new family. Required fields: `id` (`F` and four digits, matching the file name prefix), `question`, `claim_type` (one of §7.3), `instrument`, `timeframe`, `signal`, `variants` (at least one, unique ids), `outcome`, `comparator` (with `kind`; both are detailed per claim type in §7.3), `minimum_worthwhile_effect`, `evidence_required` (with `q_value_max`, `effect_ci_excludes`, `min_independent_events`) and `registered_at`; `inspiration` and `supersedes` are optional. Unknown keys are refused.
 
 `tt confirm F0003` checks, before anything touches the holdout: the family is locked and its file unchanged; no family linked to it through `supersedes` (in either direction) has opened the holdout; the working tree is clean; an engine exists for its claim type; and every variant has a successful dev run from a clean tree on the current file and the current `config_hash`, so costs, delay or fill series cannot change between dev and confirm; a replay does not count, because it keeps the original seed and snapshot. It then asks the owner to type the family id, records a holdout event (one per family, ever), runs every variant once in confirm mode, and marks the family confirmed. The holdout counts as used once the event is recorded: a variant that fails is recorded as an error and the confirmation is still final; if the command dies part way, running it again finishes the confirmation without running anything (owner, 2026-12-09). It reports saved attempts and identifies any variants that did not run. A family that declares `supersedes: F0003` can only earn `forward` evidence.
 
@@ -324,10 +324,54 @@ registered_at: 2026-12-10
 | Claim type | Example | Outcome | Comparator | Main statistic |
 | --- | --- | --- | --- | --- |
 | `event` | breakout, reversal, level reclaim | target before invalidation, or forward return over N bars, after each event | the same outcome after matched random dates (same instrument, trend state, volatility tercile) | difference in hit rate or mean outcome; permutation p-value |
-| `timing_window` | cycle-low window | the confirmed low falls inside the window | equal-width windows placed at random within the same span | capture rate vs baseline; exact or permutation p-value |
-| `state_filter` | price above cost basis, above band | forward return or drawdown over N bars while in state | the complement state and the unconditional distribution | difference in means with stationary-bootstrap CI and Newey-West errors |
-| `strategy` | trade rules with sizing | net returns and drawdown after costs | buy-and-hold of the same fill series; for multi-asset rules, the equal one-third BTC/gold/silver mix rebalanced quarterly | Sharpe and drawdown difference; Deflated Sharpe over the family's trials; SPA when several strategies compete |
-| `scenario_record` | Elliott counts, discretionary calls | target hit vs invalidated per branch | base rate of the same target/invalidation distances from random start points | hit-rate difference; reported only with at least `min_independent_events` |
+| `timing_window` | cycle-low window | the confirmed low falls inside the window | every equal-width window within the same pre-registered span | capture rate vs baseline; exact p-value |
+| `state_filter` | price above cost basis, above band | forward return or drawdown over N bars while in state | the complement state (primary) and the unconditional distribution (reported) | difference in means with stationary-bootstrap CI and p-value; Newey-West errors reported |
+| `strategy` | trade rules with sizing | net returns and drawdown after costs | buy-and-hold of the same fill series; for drawdown, at the strategy's average exposure | Sharpe or drawdown difference with stationary-bootstrap CI and p-value; Deflated Sharpe over the family's trials and SPA when several strategies compete (2.4) |
+| `scenario_record` | Elliott counts, discretionary calls | target hit vs invalidated for the primary branch | base rate of the same target/invalidation distances from matched random start points | hit-rate difference; reported only with at least `min_independent_events` |
+
+Comparators live in `src/tt/validate/` and are pure functions of guarded data, the signal's output, the family and the seed. Phase 2.3 builds them; 2.4 registers the runners together with the verdict rules, so until then `tt confirm` refuses every family.
+
+**Common rules (Phase 2.3).**
+
+- **Window.** A comparison covers `(start, until]` in UTC; in dev `until` is at most `holdout.start`. Outcome prices come only from `DataAccess.outcome_bars`.
+- **Entry.** A case is decided at the signal's `available_at` and entered at the close the fill rule in §7.4 gives, including the execution delay and the 7-day limit. Costs apply to `strategy` claims only.
+- **Horizon.** `max_bars` counts bars of the family's timeframe whose `bar_end` is after the entry close. The deadline is the `bar_end` of the last of them. The path in between is read on daily bars.
+- **Unfinished cases.** A case is used only if its full horizon ends at or before `until`. Otherwise it is dropped even if it has already resolved, because keeping early finishers would bias the result.
+- **Overlap.** Cases are taken in time order. A signal that fires before the previous case has ended is not a new case. A target/invalidation case ends when it resolves or at its deadline; a forward-return case ends at its deadline. `n_independent` is the number of cases kept, unless stated otherwise below.
+- **Sign.** The effect is signed so that a positive value supports the claim.
+- **Uncertainty.** Confidence intervals are two-sided 95% percentile intervals. P-values are one-sided in the claimed direction. A p-value from `draws` random draws or resamples is (1 + number at least as extreme as observed) / (1 + draws). Random numbers come only from the run's seed.
+- **Counts.** Every run reports how many cases were used and how many were dropped, by reason (unfinished, overlapping, not enterable, no match). No case is dropped silently.
+
+**Target before invalidation.** For direction `up` the target is above the entry close and the invalidation below it; `down` is the mirror image. If the entry close is already at or beyond either level the case is not enterable and is dropped, which is known at entry. Checking starts with the first daily bar after the entry bar. An event's target and invalidation are touched by the daily high or low. Both on one daily bar counts as invalidated. Neither by the deadline counts as a miss.
+
+**Matching.** Both states use daily closes of the outcome series with `available_at` at or before the decision time. `trend_state` is `up` when the latest close is above the mean of the last 200 closes, otherwise `down`. `vol_tercile` ranks the standard deviation of the last 60 daily log returns among all its own values so far, itself included: `low` when the share of values at or below it is at most 1/3, `high` when above 2/3, otherwise `mid`; it needs at least 250 values. The pool is every bar of the family's timeframe in the window, decided at its `available_at`, that has both states and a full horizon. Event dates stay in the pool. A case with no state, or with fewer than 20 pool dates in its cell, is dropped as `no match`.
+
+**Event.** Each case is compared with all pool dates in its cell. For target before invalidation, the case's own target and invalidation distances, as ratios to its entry close, are applied at each pool date's entry close. The case's baseline is the mean outcome over those dates, and the effect is the mean of (outcome − baseline). The CI resamples those differences. For the p-value, each draw replaces every case with a random date from its cell, without repeats within a cell, and takes the mean outcome. Drawn dates may overlap in time, which widens the random distribution, so the test is expected to be stricter than nominal rather than more lenient; 2.4 measures this.
+
+**Timing window.** Positions are bars of the family's timeframe counted from the issue time (the first bar ending after it is 1). The family fixes the plausible span (`from_bars` to `to_bars`) and each signal gives a window inside it; a window outside the span fails the run. The case is a hit when the first turn in the span, as confirmed by the family's named, frozen detector within `confirm_within_bars`, falls in the window. Its baseline is the share of all equal-width placements within the span that contain that turn (0 when there is no turn). The horizon is `to_bars + confirm_within_bars`; a case ends when its turn is confirmed, or at that horizon. The effect is capture rate minus mean baseline; the p-value is the exact chance of at least as many hits given the baselines (Poisson binomial). The CI resamples (hit − baseline). The span must be honest: one that includes positions the detector can never produce flatters the claim.
+
+**State filter.** Every bar of the family's timeframe is an observation: the state is the signal's latest value at the bar's `available_at`, and the outcome is the forward return, or the largest fall from a running peak of daily closes (starting at the entry close), over `max_bars`. Bars before the first signal value are not used. The effect is the mean outcome while on minus while off, reversed when the claim is `lower`. Observations overlap, so states and outcomes are resampled together with the stationary bootstrap, mean block length the larger of `max_bars` and arch's automatic length, capped at a fifth of the sample. The p-value comes from the resampled effects centred on the observed effect. Newey-West errors use `max_bars − 1` lags. `n_independent` is the smaller of the non-overlapping outcomes that fit while on and while off, counted greedily in time order; the number of separate on-periods is reported beside it. The effect against all bars is reported as context.
+
+**Strategy.** One instrument, simulated by §7.4. The window starts at the later of `start` and the strategy's first decision, for the strategy and buy-and-hold alike. The primary result uses 1x costs, and every `cost_stress` multiple is reported.
+
+- `sharpe_difference`: the strategy's annualised Sharpe ratio minus that of buy-and-hold, from daily net returns with cash earning nothing (365 days a year for a `24x7` calendar, 252 otherwise). A Sharpe ratio with no return variation fails the run.
+- `drawdown_difference`: the maximum drawdown of a constant exposure minus the strategy's. The constant exposure earns, each day, the strategy's average share of equity held times the price return, without costs. The difference from full buy-and-hold is reported as context (owner, 2026-12-30).
+
+Daily returns of the strategy and its comparator are resampled together with the stationary bootstrap (arch's automatic block length for the return difference, at least 20 days, capped at a fifth of the sample), with a centred p-value. `n_independent` is the number of trades divided by two, rounded down. ASX 200 families and multi-asset families are refused; the equal one-third BTC/gold/silver benchmark is deferred (PRD §8).
+
+**Scenario record.** Scored in `live` mode only, for `forward` evidence; no dev or confirm runner exists for it. A scenario counts only if it was drawn on the latest bar: one whose own snapshot holds a bar of its series and timeframe with `available_at` after its `as_of` is excluded (owner, 2026-12-30). It is decided at `created_at`, not `as_of`. Only the primary branch is scored, with its nearest target, its own invalidation condition (field, timeframe) and its expiry as the deadline; the target is touched by the daily high or low. An invalidation on a longer timeframe takes effect at that bar's `bar_end`. The comparison is then the event comparison, with the case's distances and the same number of bars to the deadline applied at each matched date. The pool covers the time before the holdout and the forward period; a pool date's window from decision to deadline must lie wholly inside one of them.
+
+**Family settings by claim type.** `outcome.series` is the exact bar series used, and must belong to the family's instrument and not be `futures` or `monthly_context`. `comparator.draws` (at least 1,000) is always required.
+
+| Claim type | `outcome` | `comparator.kind` |
+| --- | --- | --- |
+| `event` | `kind: target_before_invalidation` with `target`, `invalidation`, or `kind: forward_return`; both with `series`, `direction` (`up`/`down`), `max_bars` | `matched_random_events`, with `match_on: [trend_state, vol_tercile]` |
+| `timing_window` | `kind: turn_in_window`, `series`, `direction` (`low`/`high`), `detector` (`name@version`), `span: {from_bars, to_bars}`, `confirm_within_bars` | `random_windows` |
+| `state_filter` | `kind: forward_return` or `max_drawdown`, `series`, `direction` (`higher`/`lower`), `max_bars` | `complement_state` |
+| `strategy` | `kind: sharpe_difference` or `drawdown_difference`, `series` | `buy_and_hold` |
+| `scenario_record` | `kind: target_before_invalidation`, `series` | `matched_random_starts`, with `match_on: [trend_state, vol_tercile]` |
+
+`target` and `invalidation` name price columns in the event signal's output (§6.1). Strategies and scenarios need no `direction`: better than the comparator is the only claim. Missing, unknown or unsupported settings are refused when the family is loaded, so a family that cannot run cannot be locked.
 
 A verdict is `supported` when the family's pre-registered evidence is met (FDR q-value across all families' primary tests, effect CI excluding zero, point estimate at least the minimum worthwhile effect, and the minimum independent sample); `insufficient_evidence` when the sample is below minimum or the CI spans both zero and the minimum worthwhile effect; otherwise `not_supported`. Thresholds live in `settings.yaml`. Walk-forward with purging and embargo applies to any variant with fitted parameters.
 
