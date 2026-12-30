@@ -339,7 +339,7 @@ Comparators live in `src/tt/validate/` and are pure functions of guarded data, t
 - **Unfinished cases.** A case is used only if its full horizon ends at or before `until`. Otherwise it is dropped even if it has already resolved, because keeping early finishers would bias the result.
 - **Overlap.** Cases are taken in time order. A signal that fires before the previous case has ended is not a new case. A target/invalidation case ends when it resolves or at its deadline; a forward-return case ends at its deadline. `n_independent` is the number of cases kept, unless stated otherwise below.
 - **Sign.** The effect is signed so that a positive value supports the claim.
-- **Uncertainty.** Confidence intervals are two-sided 95% percentile intervals. P-values are one-sided in the claimed direction. A p-value from `draws` random draws or resamples is (1 + number at least as extreme as observed) / (1 + draws). Random numbers come only from the run's seed.
+- **Uncertainty.** Confidence intervals are two-sided 95% percentile intervals. P-values are one-sided in the claimed direction. A p-value from `draws` random draws or resamples is (1 + number at least as extreme as observed) / (1 + draws). Random numbers come only from the run's seed. A resample on which the statistic is undefined (e.g. no "on" days) counts as extreme for the p-value and is left out of the interval; when more than 5% are undefined there is no interval and the p-value is 1.
 - **Counts.** Every run reports how many cases were used and how many were dropped, by reason (unfinished, overlapping, not enterable, no match). No case is dropped silently.
 
 **Target before invalidation.** For direction `up` the target is above the entry close and the invalidation below it; `down` is the mirror image. If the entry close is already at or beyond either level the case is not enterable and is dropped, which is known at entry. Checking starts with the first daily bar after the entry bar. An event's target and invalidation are touched by the daily high or low. Both on one daily bar counts as invalidated. Neither by the deadline counts as a miss.
@@ -436,7 +436,7 @@ Windows with WSL (Ubuntu): repo, `uv`, Codex and Claude Code live inside WSL (e.
 
 - Unit tests per module; property tests for simulator accounting.
 - Hand-checked fixtures for bars, releases and fills (§4.7, §7.4).
-- Synthetic suite per claim type: random signals supported at about the nominal rate; planted effects found.
+- Synthetic suite per claim type: random signals supported at about the nominal rate; planted effects found. The state-filter null must include long-lasting states with overlapping outcomes, where the bootstrap was found to reject too often (task 1 review of 2.3: 7–11% at a nominal 5%).
 - Look-ahead test over every signal and detector; leak-path tests over every data-access caller (§7.1).
 - Golden tests: buy-and-hold per fill series on a frozen fixture.
 - Network mocked in tests; opt-in `live` marker for real sources.
