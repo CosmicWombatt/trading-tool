@@ -34,14 +34,14 @@ class Examples(TypedDict):
     detectors: dict[str, list[DetectorExample]]
 
 
-def _weekly_random_walk(seed: int) -> pl.DataFrame:
+def _random_walk(seed: int, count: int, step: timedelta) -> pl.DataFrame:
     rng = Random(seed)
     first = datetime(2010, 1, 4, tzinfo=UTC)
     close = 100.0
     rows = []
-    for i in range(256):
-        start = first + timedelta(weeks=i)
-        end = start + timedelta(weeks=1)
+    for i in range(count):
+        start = first + i * step
+        end = start + step
         close *= 1 + rng.uniform(-0.1, 0.1)
         rows.append(
             {
@@ -60,9 +60,10 @@ def _weekly_random_walk(seed: int) -> pl.DataFrame:
 @pytest.fixture
 def examples(config: Config) -> Examples:
     # Supply input frames in the order returned by load_inputs. Give one example for each set of
-    # parameters that changes which bars are used, and both directions for a detector.
+    # parameters that changes which bars are used, and every supported detector direction.
     series = "BTC.spot.bitstamp"
-    bars = _weekly_random_walk(config.settings.seed)
+    weekly = _random_walk(config.settings.seed, 256, timedelta(weeks=1))
+    daily = _random_walk(config.settings.seed, 1024, timedelta(days=1))
     return {
         "signals": {
             "donalt.range_reclaim@1": [
@@ -70,18 +71,33 @@ def examples(config: Config) -> Examples:
                     {"range_weeks": range_weeks, "reclaim_within_weeks": 8},
                     series,
                     "1w",
-                    {series: bars},
+                    {series: weekly},
                 )
                 for range_weeks in (6, 8)
-            ]
+            ],
+            "camel.cycle_low_window@1": [
+                SignalExample(
+                    {
+                        "lower_percentile": lower,
+                        "upper_percentile": upper,
+                        "min_past_cycles": 10,
+                        "max_window_bar": 90,
+                    },
+                    series,
+                    "1d",
+                    {series: daily},
+                )
+                for lower, upper in ((25, 75), (15, 85))
+            ],
         },
-        "detectors": {},
+        # The cycle-low detector only defines the low direction.
+        "detectors": {"cycle.low_15d@1": [DetectorExample(daily, "low")]},
     }
 
 
 def test_all_registrations_have_examples(examples: Examples) -> None:
-    assert set(SIGNALS) == {"donalt.range_reclaim@1"}
-    assert set(DETECTORS) == set()
+    assert set(SIGNALS) == {"donalt.range_reclaim@1", "camel.cycle_low_window@1"}
+    assert set(DETECTORS) == {"cycle.low_15d@1"}
     missing_signals = sorted(name for name in SIGNALS if not examples["signals"].get(name))
     missing_detectors = sorted(name for name in DETECTORS if not examples["detectors"].get(name))
     assert not (missing_signals or missing_detectors), (
