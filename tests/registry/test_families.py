@@ -38,7 +38,7 @@ CLAIM_SETTINGS = {
         "timing_window",
         "{kind: turn_in_window, direction: low, detector: turn.swing@1, "
         "span: {from_bars: 1, to_bars: 8}, confirm_within_bars: 1}",
-        "random_windows",
+        "same_window_other_dates",
     ),
     "state-return": (
         "state_filter",

@@ -136,6 +136,8 @@ def stationary_bootstrap(
     draws: int,
     block: float,
     rng: Generator,
+    *,
+    centre_on_resampled_mean: bool = False,
 ) -> Estimate:
     """Estimate a statistic with paired stationary resamples and a centred null distribution."""
     data = tuple(_finite_vector(column, "column") for column in columns)
@@ -164,7 +166,9 @@ def stationary_bootstrap(
         return Estimate(effect, None, None, 1.0)
 
     low, high = _percentile_interval(resampled)
-    p_value = draw_p_value(effect, np.asarray(resampled) - effect, undefined)
+    samples = np.asarray(resampled)
+    centre = samples.mean() if centre_on_resampled_mean else effect
+    p_value = draw_p_value(effect, samples - centre, undefined)
     return Estimate(effect, low, high, p_value)
 
 

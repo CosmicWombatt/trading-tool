@@ -341,3 +341,22 @@ def test_newey_west_rejects_invalid_inputs(
 ) -> None:
     with pytest.raises(StatsError):
         newey_west_difference(state, outcomes, lags)
+
+
+def test_stationary_bootstrap_can_centre_on_the_resampled_mean() -> None:
+    effects = [1.0, 2.0, 2.0, 2.0, 0.0]
+    observed = iter(effects)
+    resampled = iter(effects)
+    original = stationary_bootstrap(
+        [[1.0, 2.0]], lambda _: next(observed), 4, 1, np.random.default_rng(31)
+    )
+    centred = stationary_bootstrap(
+        [[1.0, 2.0]],
+        lambda _: next(resampled),
+        4,
+        1,
+        np.random.default_rng(31),
+        centre_on_resampled_mean=True,
+    )
+    assert centred == Estimate(original.effect, original.ci_low, original.ci_high, 1 / 5)
+    assert original.p_value == 4 / 5

@@ -37,7 +37,7 @@ _DIRECTIONS = {
 }
 _COMPARATOR_KINDS = {
     "event": "matched_random_events",
-    "timing_window": "random_windows",
+    "timing_window": "same_window_other_dates",
     "state_filter": "complement_state",
     "strategy": "buy_and_hold",
     "scenario_record": "matched_random_starts",
