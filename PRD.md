@@ -234,9 +234,9 @@ Phase 3 is delivered as three milestones, each its own branch and pull request. 
 
 **3.1. Methods and first verdicts.** The range reclaim and cost-basis signals, the cycle-window signal and the low detector (FR-S1, FR-S2), and the three family files. Done when:
 
-- [ ] Each signal and the detector has hand-worked examples and passes the look-ahead test.
-- [ ] The synthetic suite, run with the real signals and detector on markets with no effect, stays within the 7% limit of ARCHITECTURE.md §10.
-- [ ] `tt dev run` gives a dev verdict for every variant of the three families, and `tt run replay` of each run matches.
+- [x] Each signal and the detector has hand-worked examples and passes the look-ahead test.
+- [x] The synthetic suite, run with the real signals and detector on markets with no effect, stays within the 7% limit of ARCHITECTURE.md §10.
+- [x] `tt dev run` gives a dev verdict for every variant of the three families, and `tt run replay` of each run matches.
 
 **3.2. Charts and scenarios.** Signal overlays and time windows on the chart (FR-C1, FR-C2), scenarios started from a signal with its levels filled in, and `tt scenarios resolve` (FR-C4). Done when:
 
