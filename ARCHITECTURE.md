@@ -1,6 +1,6 @@
 # Trading Tool — Architecture
 
-Status: v0.3.4, 2026-12-09 (Phase 2.1 access boundaries, family checks and registry rules in §7; session bars, folding and source releases in §4.5 and §4.7; observations and release rules in §4.5; Phase 1b design calls in §4; v0.3 revised after external review of v0.2). Read with PRD.md. Phases 1–3 are specified in detail; later phases are outlined and will be refined when reached.
+Status: v0.3.5, 2026-12-30 (Phase 2.4 signal interface in §6.1, state-filter p-value in §7.3, trials in §7.5, verdicts and walk-forward in §7.6, synthetic suite in §10; Phase 2.1 access boundaries, family checks and registry rules in §7; session bars, folding and source releases in §4.5 and §4.7; observations and release rules in §4.5; Phase 1b design calls in §4; v0.3 revised after external review of v0.2). Read with PRD.md. Phases 1–3 are specified in detail; later phases are outlined and will be refined when reached.
 
 ## 1. Overview
 
@@ -249,18 +249,28 @@ class SignalSpec:
     timeframe: str         # native timeframe it runs on
     params: dict
     kind: Literal["score", "state", "event", "window"]
+    price_link: Literal["recompute", "linked", "none"]   # default "linked"; see below
     source_note: str       # public source; "approximation" if so
 
 class Signal(Protocol):
     spec: SignalSpec
-    def compute(self, data: pl.DataFrame) -> pl.DataFrame: ...   # columns: available_at, value
+    def compute(self, data: Mapping[str, pl.DataFrame]) -> pl.DataFrame: ...
+    # data: one frame per input series id; result columns: available_at, value
 ```
 
 Output at time t depends only on rows with `available_at <= t`. `event` signals add one column per price level a family may name as target or invalidation (e.g. `range_high`); `window` signals add `window_from` and `window_to`, in bars after the issue time (§7.3). For `event`, `state` and `window` signals `value` is boolean (an event or window row counts only when it is true; a null state is undefined); a strategy's `value` is its target weight.
 
+A price input is that series' bars in the signal's timeframe; any other input is its observations. Signals and detectors are registered by `name@version`, the form a family file uses; an unknown name fails the run and stops `tt confirm` before the holdout opens. A detector returns the turns §7.3 needs (`bar_end`, `confirmed_at`).
+
+`price_link` tells the state-filter test (§7.3) how the signal depends on the price it is judged on:
+
+- `recompute`: its only input is the bars of the family's outcome series, so it can be recomputed on a resampled price history. Refused if it has any other input.
+- `linked`: everything else, including on-chain metrics that contain price. This is the default because it is the strictest.
+- `none`: no input contains or is derived from the price. The reason goes in `source_note`. Refused for price series and on-chain data of the same instrument.
+
 ### 6.2 Look-ahead test (mandatory per signal)
 
-For random times t, compute on data truncated at t and compare to the full-history output at t. Any difference fails. One parametrised pytest runs over every registered signal and detector.
+For random times t, compute on data truncated at t and compare to the full-history output at t. Any difference fails. The times include every input's publication times and the moment before each, because a signal with rare events leaks only then. One parametrised pytest runs over every registered signal and detector.
 
 ### 6.3 Playbooks
 
@@ -292,7 +302,7 @@ Boundaries (Phase 2.1). `holdout.start` is 2022-01-01 00:00 UTC and the holdout 
 
 Confirm mode needs a `ConfirmGrant`, which only `tt confirm` issues through its private `_open_holdout` helper. `DataAccess` checks the grant against the registry: its holdout event exists, matches the grant id and the locked family's hash, and the family's confirmation is not yet complete; after `tt confirm` finishes, the grant no longer opens anything. The grant carries a random secret of which the registry stores only the hash, so it cannot be rebuilt from the database; a confirm run must cover the whole holdout and runs once per variant. Live mode's `family_id` is to be set by the engine from the family being evaluated, never chosen by a caller (Phase 4, when live evaluation arrives). `access_for(initiator, mode, ...)` is the entry point for callers that are not the owner: initiators `codex` and `ai` (MCP) get dev or live only. The holdout dates come from the repository's `config/settings.yaml`; no argument, environment variable or fixture overrides them.
 
-Leak-path tests (Phase 2.1, `tests/access/test_leak_paths.py`): forward labels near both boundaries; chartbook replay in dev and scenario-resolution outcome reads in live; `tt run replay` of a dev run; registry reads of confirm results; project-API access as a notebook would use it; the access an MCP caller gets. Walk-forward splits are added in 2.4 and MCP tool calls in Phase 5.
+Leak-path tests (Phase 2.1, `tests/access/test_leak_paths.py`): forward labels near both boundaries; chartbook replay in dev and scenario-resolution outcome reads in live; `tt run replay` of a dev run; registry reads of confirm results; project-API access as a notebook would use it; the access an MCP caller gets. 2.4 adds walk-forward splits (§7.6), and Phase 5 adds MCP tool calls.
 
 ### 7.2 Hypothesis families
 
@@ -315,9 +325,9 @@ inspiration: "Owner observation of 2023 BTC price action"   # disclosed per PRD 
 registered_at: 2026-12-10
 ```
 
-`tt families lock F0003` stores the file's SHA-256 (of its exact bytes) in the registry. Nothing can stop a file being edited on disk, so every command that uses a family (dev runs, replay, confirm) compares the file with its lock and refuses a locked family whose file changed: a change is a new family. Required fields: `id` (`F` and four digits, matching the file name prefix), `question`, `claim_type` (one of §7.3), `instrument`, `timeframe`, `signal`, `variants` (at least one, unique ids), `outcome`, `comparator` (with `kind`; both are detailed per claim type in §7.3), `minimum_worthwhile_effect`, `evidence_required` (with `q_value_max`, `effect_ci_excludes`, `min_independent_events`) and `registered_at`; `inspiration` and `supersedes` are optional. Unknown keys are refused.
+`tt families lock F0003` stores the file's SHA-256 (of its exact bytes) in the registry. Nothing can stop a file being edited on disk, so every command that uses a family (dev runs, replay, confirm) compares the file with its lock and refuses a locked family whose file changed: a change is a new family. Required fields: `id` (`F` and four digits, matching the file name prefix), `question`, `claim_type` (one of §7.3), `instrument`, `timeframe`, `signal`, `variants` (at least one, unique ids), `outcome`, `comparator` (with `kind`; both are detailed per claim type in §7.3), `minimum_worthwhile_effect`, `evidence_required` (with `q_value_max`, `effect_ci_excludes`, `min_independent_events`) and `registered_at`; `inspiration`, `supersedes` and `start` are optional. `start` is the first date of the dev window (default: the date of the outcome series' first daily bar). `effect_ci_excludes` must be 0 or more. `q_value_max` may not exceed the cap in `settings.yaml` (`verdicts.q_value_max`, 0.10); a family above it cannot be locked or run. Unknown keys are refused.
 
-`tt confirm F0003` checks, before anything touches the holdout: the family is locked and its file unchanged; no family linked to it through `supersedes` (in either direction) has opened the holdout; the working tree is clean; an engine exists for its claim type; and every variant has a successful dev run from a clean tree on the current file and the current `config_hash`, so costs, delay or fill series cannot change between dev and confirm; a replay does not count, because it keeps the original seed and snapshot. It then asks the owner to type the family id, records a holdout event (one per family, ever), runs every variant once in confirm mode, and marks the family confirmed. The holdout counts as used once the event is recorded: a variant that fails is recorded as an error and the confirmation is still final; if the command dies part way, running it again finishes the confirmation without running anything (owner, 2026-12-09). It reports saved attempts and identifies any variants that did not run. A family that declares `supersedes: F0003` can only earn `forward` evidence.
+`tt confirm F0003` checks, before anything touches the holdout: the family is locked and its file unchanged; no family linked to it through `supersedes` (in either direction) has opened the holdout; the working tree is clean; an engine exists for its claim type and its signal (and detector) is registered; every variant has a successful dev run from a clean tree on the current file, the current commit and the current `config_hash`, so neither the signal's code nor costs, delay or fill series can change between dev and confirm (a replay does not count, because it keeps the original seed and snapshot); and the live snapshot covers the holdout. Coverage is checked for the outcome series at `1d` and at the family's timeframe, and for every signal input. Bars must reach both edges of the holdout with no gap longer than 10 days at `1d`, 14 at `1w` and 45 at `1M`. Every field of an observation series must have a value available before the holdout starts, and its last value inside it must be within 10 days of its end, or within three times the usual spacing of that field's release times if that is longer; gaps inside are allowed, since releases do get suspended. The check reports dates only, never values, and a refusal uses nothing. Code committed while the command waits for the typed id is also refused, because the running process still holds the older code. It then asks the owner to type the family id, records a holdout event (one per family, ever), runs every variant once in confirm mode on one snapshot, commit and configuration, all fixed when the holdout opens (snapshot updates wait, and a file edited meanwhile cannot void a run), then writes the verdicts (§7.6) and marks the family confirmed in one step. The holdout counts as used once the event is recorded: a variant that fails is recorded as an error and the confirmation is still final; if the command dies part way, running it again finishes the confirmation without running anything (owner, 2026-12-09), and writes verdicts for the variants whose runs had succeeded. It reports saved attempts and identifies any variants that did not run. A family that declares `supersedes: F0003` can only earn `forward` evidence.
 
 ### 7.3 Claim types and comparators
 
@@ -325,11 +335,11 @@ registered_at: 2026-12-10
 | --- | --- | --- | --- | --- |
 | `event` | breakout, reversal, level reclaim | target before invalidation, or forward return over N bars, after each event | the same outcome after matched random dates (same instrument, trend state, volatility tercile) | difference in hit rate or mean outcome; permutation p-value |
 | `timing_window` | cycle-low window | the confirmed low falls inside the window | the same window issued at every other date (same instrument, span and detector) | capture rate vs baseline; exact p-value |
-| `state_filter` | price above cost basis, above band | forward return or drawdown over N bars while in state | the complement state (primary) and the unconditional distribution (reported) | difference in means with stationary-bootstrap CI and p-value; Newey-West errors reported |
-| `strategy` | trade rules with sizing | net returns and drawdown after costs | buy-and-hold of the same fill series; for drawdown, at the strategy's average exposure | Sharpe or drawdown difference with stationary-bootstrap CI and p-value; Deflated Sharpe over the family's trials and SPA when several strategies compete (2.4) |
+| `state_filter` | price above cost basis, above band | forward return or drawdown over N bars while in state | the complement state (primary) and the unconditional distribution (reported) | difference in means with stationary-bootstrap CI; p-value from resampled price histories; Newey-West errors reported |
+| `strategy` | trade rules with sizing | net returns and drawdown after costs | buy-and-hold of the same fill series; for drawdown, at the strategy's average exposure | Sharpe or drawdown difference with stationary-bootstrap CI and p-value; Deflated Sharpe over the family's trials reported (§7.6) |
 | `scenario_record` | Elliott counts, discretionary calls | target hit vs invalidated for the primary branch | base rate of the same target/invalidation distances from matched random start points | hit-rate difference; reported only with at least `min_independent_events` |
 
-Comparators live in `src/tt/validate/` and are pure functions of guarded data, the signal's output, the family and the seed. Phase 2.3 builds them; 2.4 registers the runners together with the verdict rules, so until then `tt confirm` refuses every family.
+Comparators live in `src/tt/validate/` and are pure functions of guarded data, the signal's output, the family and the seed. Phase 2.3 builds them; 2.4 registers the runners together with the verdict rules, so until then `tt confirm` refuses every family. A runner reads the signal's inputs through the run's `DataAccess`, computes the signal and calls the comparator.
 
 **Common rules (Phase 2.3).**
 
@@ -350,7 +360,22 @@ Comparators live in `src/tt/validate/` and are pure functions of guarded data, t
 
 **Timing window.** Positions are bars of the family's timeframe counted from the issue time (the first bar ending after it is 1). The family fixes the plausible span (`from_bars` to `to_bars`) and each signal gives a window inside it; a window outside the span fails the run. The case is a hit when the first turn in the span, as confirmed by the family's named, frozen detector within `confirm_within_bars`, falls in the window. Its baseline is the share of pool dates at which the same window positions would have been a hit, by the same rules; the pool is every bar of the family's timeframe in the window, issued at its `available_at`, with a full horizon (fewer than 20: `no match`). The horizon is the bar at `to_bars + confirm_within_bars`, whose `available_at` must be at or before `until`; a case ends when its turn is confirmed, or at that horizon. The effect is capture rate minus mean baseline; the p-value is the exact chance of at least as many hits given the baselines (Poisson binomial). The CI resamples (hit − baseline). Random placements within the span were tried first and rejected: the first turn in a span tends to come early, so a fixed early window passed on random walks in up to 99.8% of runs at a nominal 5%. With this baseline fixed and random windows pass in 0–6.8% (the highest for short spans starting at bar 1), and a planted 60-bar cycle is still found.
 
-**State filter.** Every bar of the family's timeframe is an observation: the state is the signal's latest value at the bar's `available_at`, and the outcome is the forward return, or the largest fall from a running peak of daily closes (starting at the entry close), over `max_bars`. Bars before the first signal value are not used. The effect is the mean outcome while on minus while off, reversed when the claim is `lower`. Observations overlap, so states and outcomes are resampled together with the stationary bootstrap, mean block length the larger of `max_bars` and arch's automatic length, capped at a fifth of the sample. The p-value comes from the resampled effects centred on the observed effect. Newey-West errors use `max_bars − 1` lags. `n_independent` is the smaller of the non-overlapping outcomes that fit while on and while off, counted greedily in time order; the number of separate on-periods is reported beside it. If only one state occurs there is no effect. The effect against all bars is reported as context.
+**State filter.** Every bar of the family's timeframe is an observation: the state is the signal's latest value at the bar's `available_at`, and the outcome is the forward return, or the largest fall from a running peak of daily closes (starting at the entry close), over `max_bars`. Bars before the first signal value are not used. The effect is the mean outcome while on minus while off, reversed when the claim is `lower`. Observations overlap, so for the CI states and outcomes are resampled together with the stationary bootstrap, mean block length the larger of `max_bars` and arch's automatic length, capped at a fifth of the sample. Newey-West errors use `max_bars − 1` lags. `n_independent` is the smaller of the non-overlapping outcomes that fit while on and while off, counted greedily in time order; the number of separate on-periods is reported beside it. If only one state occurs there is no effect. The effect against all bars is reported as context.
+
+The p-value (2.4) asks how often luck alone gives an effect at least as large. Each draw builds a price history in which the state cannot predict returns. Dates and `available_at` stay those of the real calendar, and history before the window is unchanged. The window's daily bars are held as open, high, low and close ratios to the close before, and chained from the last close before the window (or the first close in it).
+
+- `recompute` signals: each day's move is mirrored around the average move with probability one half, in log terms (a mirrored high comes from the low). The size and date of every move stay, so volatile spells are kept, but direction becomes random. Weekly and monthly bars are rebuilt from the daily ones, volume is hidden from the signal, and the state is computed again.
+- `linked` and `none` signals: the real states are kept and the days are drawn in blocks with the stationary bootstrap, mean block 5 days for `forward_return` and 120 for `max_drawdown`, capped at a fifth of the sample. Drawdowns need long blocks because volatility comes in long spells.
+- Outcomes and the effect are then measured by the same rules as for the real data, giving a p-value by the common rule above. For `linked` signals it is doubled, to at most 1.
+
+Blocks were tried first for `recompute` signals and rejected (2.4, simulated markets, nominal 5%). For "price above its 29-week mean" and 4-week drawdowns, 5-day blocks let 10.5% pass by luck and 20-day blocks 8.0%, because volatile spells are lost; at 45 days that fell to 4.0%, but a planted effect behind a 50-day signal was found 13% of the time instead of 59%, because long blocks keep the signal's own pattern. Mirroring gave 5.2–6.9% and 74%.
+
+Known limits of drawdown claims on states:
+
+- A supported one can reflect volatility alone and is not evidence about returns. Mirroring removes any link between the direction of past moves and later volatility. In simulated markets where falls raise volatility, "price above its mean, so smaller drawdowns" was found 40–80% of the time although returns could not be predicted. The claim is true there, but it is about risk. The return claims stayed at their nominal rate (2.4 review).
+- A `recompute` signal built only from the size of moves (e.g. "volatility is low") is unchanged by mirroring, so its drawdown claims can hardly ever be supported. Its return claims are tested normally.
+
+The bootstrap p-value used in 2.3, centred on the observed effect, is replaced: it ignored that a state built from price is tied to the returns around it, and passed too often (PRD §8).
 
 **Strategy.** One instrument, simulated by §7.4. The window starts at the later of `start` and the strategy's first decision, for the strategy and buy-and-hold alike. The primary result uses 1x costs, and every `cost_stress` multiple is reported.
 
@@ -373,7 +398,7 @@ The exposure going into each day comes from the trades and price drift, and is a
 
 `target` and `invalidation` name price columns in the event signal's output (§6.1). Strategies and scenarios need no `direction`: better than the comparator is the only claim. Missing, unknown or unsupported settings are refused when the family is loaded, so an incomplete family cannot be locked. Whether `outcome.series` is configured in `instruments.yaml` is checked when the comparator runs, which `tt confirm` requires in dev first.
 
-A verdict is `supported` when the family's pre-registered evidence is met (FDR q-value across all families' primary tests, effect CI excluding zero, point estimate at least the minimum worthwhile effect, and the minimum independent sample); `insufficient_evidence` when the sample is below minimum or the CI spans both zero and the minimum worthwhile effect; otherwise `not_supported`. Thresholds live in `settings.yaml`. Walk-forward with purging and embargo applies to any variant with fitted parameters.
+Verdicts, the correction across families and walk-forward are in §7.6.
 
 ### 7.4 Simulator and fills
 
@@ -391,20 +416,44 @@ One instrument, long/flat, target weights in [0, 1], daily fills. Code: `engine/
 | Table | Key columns |
 | --- | --- |
 | `families` | id, yaml, sha256, locked_at, confirmed_at, supersedes |
-| `runs` | attempt_id (ULID), run_key, family_id, family_sha256, variant_id, mode, start, end, git_commit, git_dirty, snapshot_id, config_hash, seed, initiator (`owner`/`codex`/`ai`), status (`running`/`ok`/`error`), error, replay_of, started_at, finished_at |
-| `trials` | family_id, variant_id, params_sha256, first_attempt_id (each distinct variant evaluated counts once) |
+| `runs` | attempt_id (ULID), run_key, family_id, family_sha256, variant_id, trial_sha256, mode, start, end, git_commit, git_dirty, snapshot_id, config_hash, seed, initiator (`owner`/`codex`/`ai`), status (`running`/`ok`/`error`), error, replay_of, started_at, finished_at |
+| `trials` | family_id, variant_id, trial_sha256, first_attempt_id (each distinct test counts once) |
 | `metrics` | attempt_id, series, metric, value, ci_low, ci_high |
 | `trades` | attempt_id, decision_at, fill_series, fill_bar_end, fill_price, price_type, weight_before, weight_after, traded, cost_bps, synthetic_fill, first_return |
-| `verdicts` | family_id, variant_id, stage (`dev`/`confirm`/`forward`), verdict, q_value, effect, ci_low, ci_high, n_independent, attempt_id |
+| `verdicts` | family_id, variant_id, stage (`dev`/`confirm`/`forward`), verdict, p_value, q_value, n_tests (size of the correction pool), effect, ci_low, ci_high, n_independent, deflated_sharpe, attempt_id, decided_at |
 | `forward_record` | rule (signal@version + params), recorded_at, state, snapshot_id |
 | `scenarios`, `scenario_branches`, `anchors`, `scenario_resolutions` | §5.2 |
 | `holdout_events` | family_id (unique), grant_id, secret_sha256, opened_at, attempt_ids |
 
-`run_key = sha256(canonical JSON of {family_id, family_sha256, variant_id, mode, start, end, git_commit, snapshot_id, config_hash, seed})`. `config_hash` is the SHA-256 of `config/settings.yaml` and `config/instruments.yaml`; `seed` comes from `settings.yaml`. Every attempt is a row, written as `running` before the work starts and updated to `ok` or `error`, so a crash leaves a visible row; failures and repeats with the same `run_key` are all kept. A trial is counted at the first `ok` attempt, in any mode, of each distinct (family, variant, parameters): changing an unlocked variant's parameters and running it again is a new trial, so tuning before the lock is counted (Claude, 2026-12-09; may be revisited in 2.4). Dev runs must end before `holdout.start`. Runs from a dirty working tree are recorded but cannot produce a verdict; a verdict also needs an `ok` attempt whose mode matches its stage.
+`run_key = sha256(canonical JSON of {family_id, family_sha256, variant_id, mode, start, end, git_commit, snapshot_id, config_hash, seed})`. `config_hash` is the SHA-256 of `config/settings.yaml` and `config/instruments.yaml`; `seed` comes from `settings.yaml`. Every attempt is a row, written as `running` before the work starts and updated to `ok` or `error`, so a crash leaves a visible row; failures and repeats with the same `run_key` are all kept. A trial is counted at the first `ok` attempt, in any mode, of each distinct (family, variant, `trial_sha256`). `trial_sha256` is the SHA-256 of the canonical JSON of what is tested: claim type, instrument, timeframe, signal, the variant's parameters, outcome, comparator and `start`. Changing any of these in an unlocked family and running it again is a new trial, so tuning before the lock is counted. Changing costs, execution delay or seed is not a new trial (owner, 2026-12-30), nor is changing the question or the evidence thresholds. A dev run always covers the whole dev window: from the family's `start` (or the first daily outcome bar of the run's snapshot) to the day before `holdout.start`, on the live snapshot and with the seed from `settings.yaml`. Any other window, seed or snapshot is refused, so no result can come from a hand-picked period; only a replay uses an older snapshot, and it must keep everything the original run used. A run whose metrics are unusable (not finite, a p-value outside 0 to 1, an effect with a one-sided or reversed interval, a case count that is not a whole number from 0 to 2^31 − 1, a repeated primary metric) is recorded as an error. Mapping keys in a family file must be text. Runs from a dirty working tree are recorded but cannot produce a verdict; a verdict also needs an `ok` attempt whose mode matches its stage.
 
-`tt run replay <attempt_id>` re-executes a dev run in dev mode as a new attempt (`replay_of` set), refuses if the family file no longer matches the run's hash, and reports whether every metric and trade is identical (exit code 1 if not). Confirm runs are not replayed: their recorded metrics are the final record (Claude, 2026-12-09; may be revisited in 2.4).
+`tt run replay <attempt_id>` re-executes a dev run in dev mode as a new attempt (`replay_of` set), refuses if the family file no longer matches the run's hash, and reports whether every metric and trade is identical (exit code 1 if not). Confirm runs are not replayed: their recorded metrics are the final record (Claude, 2026-12-09; kept in 2.4).
 
 Registry reads take a mode. Dev reads return only dev runs (with their metrics, trades and trials) and dev-stage verdicts. Live reads add live runs, and confirm runs and confirm-stage verdicts only for families whose confirmation is complete (owner, 2026-12-09).
+
+### 7.6 Verdicts and walk-forward
+
+**`tt dev run F0003`** runs every variant in dev mode, from the family's `start` to the day before `holdout.start`. One variant failing does not stop the others. It then writes a dev verdict for each variant that succeeded and prints the results. From a dirty working tree the runs are logged and no verdict is written. The runs are recorded as the owner's unless `--initiator` says `codex` or `ai`.
+
+**Correction for many tests.** Each variant has one primary p-value. The q-value is the Benjamini-Hochberg adjusted p-value over a pool. The two pools are separate, so a dev verdict reveals nothing about the holdout.
+
+- Dev pool: every dev trial of every family. A trial's p-value is that of its latest `ok` dev run from a clean tree, replays excluded. A trial with no clean run counts with p = 1.
+- Confirm pool: every variant of every family that has opened the holdout, this one included. A variant with no `ok` run from a clean tree counts with p = 1.
+
+A dev verdict is written again at each `tt dev run`, and the latest is current; other families' verdicts are not rewritten, and `n_tests` shows how large the pool was. Confirm verdicts are written once and never change.
+
+**Verdict.** Checked in this order, using the family's `minimum_worthwhile_effect` and `evidence_required`:
+
+1. `insufficient_evidence` when `n_independent` is below `min_independent_events`, or there is no effect or no interval.
+2. `supported` when q is at most `q_value_max`, the interval lies wholly above `effect_ci_excludes`, and the effect is at least the minimum worthwhile effect.
+3. `insufficient_evidence` when the interval holds both `effect_ci_excludes` and the minimum worthwhile effect.
+4. `not_supported` otherwise.
+
+A variant whose run failed gets no verdict; it is reported as an error.
+
+**Deflated Sharpe.** Reported for strategy variants; it does not affect the verdict. It is blank when the variant's Sharpe ratio is undefined, or when the family has several trials and fewer than two of them have a Sharpe ratio, since their spread is then unknown. It follows Bailey and López de Prado (2014): the probability that the true daily Sharpe ratio is above the highest one expected from N trials with no skill, given the number of days, skewness and kurtosis of the strategy's net returns. N is the family's trial count in the run's mode, and the spread is the sample variance of those trials' daily Sharpe ratios. With one trial the benchmark is zero. Check against the paper: annual Sharpe 2.5 over 1,250 days (250 a year), variance 1/2, skewness −3, kurtosis 10 gives 0.9004 for 100 trials and 0.9505 for 46.
+
+**Walk-forward.** For any variant whose parameters are fitted to data. The first half of the window is for training only; the second half is cut into five consecutive test blocks. Before each block the parameters are fitted on the earlier cases whose outcome ended at least one embargo before the block starts. This purges every case whose outcome overlaps the block. The embargo is one full horizon (`max_bars`). Only the test blocks are scored, joined together. In confirm the parameters are fitted once, on dev data, with the same purge and embargo before `holdout.start`, and never refitted inside the holdout. No signal fits parameters yet: 2.4 builds the splits, and the first fitted signal connects them. Until then a signal must not fit parameters inside `compute`.
 
 ## 8. Outputs (Phases 3–5)
 
@@ -436,7 +485,13 @@ Windows with WSL (Ubuntu): repo, `uv`, Codex and Claude Code live inside WSL (e.
 
 - Unit tests per module; property tests for simulator accounting.
 - Hand-checked fixtures for bars, releases and fills (§4.7, §7.4).
-- Synthetic suite per claim type: random signals supported at about the nominal rate; planted effects found. The state-filter null must include long-lasting states with overlapping outcomes, where the bootstrap was found to reject too often (2.3 reviews, at a nominal 5%: 7–11% for states unrelated to price; 12–16% for "price above its 200-day average" with the claim `lower`, against 2% for `higher`). So it must include states derived from price, in both directions. The timing null must include windows at fixed positions (early, middle, late) and short spans starting at bar 1, not only random placements, and the strategy null must include partial weights as well as all-in/all-out. The scenario null must include monthly-close stops on scenarios drawn just after a month closes, which showed a small upward bias (about +0.012 in hit rate) in the 2.3 review.
+- Synthetic suite per claim type (`tests/synthetic/`, marker `synthetic`; `uv run pytest -m synthetic` prints the rates): random signals supported at about the nominal rate; planted effects found.
+  - Rates are the share of 1,000 simulations with p at most 0.05, from fixed seeds. A no-effect case fails above 7%; below 5% is allowed, because some tests are strict by design. A planted case must pass in at least half. The share judged `supported` is printed beside it.
+  - Cases, planted sizes and seeds are written in the brief before any result is seen. A failing case is reported and the method corrected; the case is not changed to make it pass.
+  - It calls the real comparators. Simulations may use fewer draws than a family must, since a p-value is valid at any number of draws.
+  - State filters are run for all three `price_link` values and both outcome kinds, and for a market in which falls raise volatility.
+  - The table names its seed. `SYNTHETIC_SEED` runs the suite on another one, to check that a method was not fitted to the fixed seed; only the fixed seed counts for the criterion. Large planted effects (the timing cycle above all) show that a test works, not how small an effect it can find.
+  - Required null cases. The state-filter null must include long-lasting states with overlapping outcomes, where the bootstrap was found to reject too often (2.3 reviews, at a nominal 5%: 7–11% for states unrelated to price; 12–16% for "price above its 200-day average" with the claim `lower`, against 2% for `higher`). So it must include states derived from price, in both directions. The timing null must include windows at fixed positions (early, middle, late) and short spans starting at bar 1, not only random placements, and the strategy null must include partial weights as well as all-in/all-out. The scenario null must include monthly-close stops on scenarios drawn just after a month closes, which showed a small upward bias (about +0.012 in hit rate) in the 2.3 review.
 - Look-ahead test over every signal and detector; leak-path tests over every data-access caller (§7.1).
 - Golden tests: buy-and-hold per fill series on a frozen fixture.
 - Network mocked in tests; opt-in `live` marker for real sources.

@@ -7,7 +7,7 @@ Personal research and monitoring platform for medium-to-long-term decisions in B
 - Accounts and keys: [SETUP.md](SETUP.md)
 - How AI sessions work on it: [CLAUDE.md](CLAUDE.md), [AGENTS.md](AGENTS.md)
 
-Status: Phase 2.2 built (data for BTC, gold, silver, ASX 200, macro, positioning and on-chain; a first chartbook for drawing and replaying scenarios; hypothesis families, locks, the run registry and the one-time holdout confirmation; and the trade simulator with costs). Testing methods end to end needs milestones 2.3–2.4. Simulated trading costs are starting assumptions: set your own in `config/settings.yaml` under `costs_bps` (25 means 0.25% per side). Run commands from the repo folder with `uv run` in front, e.g. `uv run tt data update`.
+Status: Phase 2 validation engine built (milestones 2.1–2.4: data for BTC, gold, silver, ASX 200, macro, positioning and on-chain; a first chartbook for drawing and replaying scenarios; hypothesis families, locks, the run registry and the one-time holdout confirmation; the trade simulator with costs; the comparison against chance for each claim type; and verdicts corrected for the number of tests tried). No signals are registered yet, so there is nothing to test until Phase 3 adds them. `uv run pytest -m synthetic` checks the engine against simulated markets with known answers and prints the error rates (about 10 minutes). Simulated trading costs are starting assumptions: set your own in `config/settings.yaml` under `costs_bps` (25 means 0.25% per side). Run commands from the repo folder with `uv run` in front, e.g. `uv run tt data update`.
 
 | Command | Does |
 | --- | --- |
@@ -17,6 +17,7 @@ Status: Phase 2.2 built (data for BTC, gold, silver, ASX 200, macro, positioning
 | `tt data rebuild` | rebuild the snapshot from downloaded files, without the internet |
 | `tt dashboard` | open the chartbook at http://localhost:8501: draw zones and levels, save scenarios, replay them |
 | `tt families lock F0003` | freeze a hypothesis family (`config/families/F0003-*.yaml`); after this its file must not change, and a change means a new family |
+| `tt dev run F0003` | test every variant of a hypothesis family on the data before 2022, log each run and print a verdict for each; commit your changes first, or no verdict is written |
 | `tt confirm F0003` | test a locked family once on the kept-back 2022–2025 data; asks you to type the family id first, and can never be repeated for that family or any family that supersedes it |
 | `tt run replay <attempt id>` | re-run a logged development run and check it gives exactly the same numbers and trades |
 

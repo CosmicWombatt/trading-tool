@@ -137,7 +137,17 @@ def compare_strategy(
         "average_exposure": average,
     }
     if isfinite(sharpe):
-        details["sharpe"] = sharpe
+        centred = net - net.mean()
+        # Scale before taking powers so the biased central moments stay well-conditioned.
+        centred /= np.max(np.abs(centred))
+        standardised = centred / sqrt(float(np.mean(centred**2)))
+        details.update(
+            sharpe=sharpe,
+            sharpe_daily=sharpe / annualization,
+            return_skewness=float(np.mean(standardised**3)),
+            return_kurtosis=float(np.mean(standardised**4)),
+            return_days=len(net),
+        )
     if isfinite(hold_sharpe):
         details["buy_and_hold_sharpe"] = hold_sharpe
 

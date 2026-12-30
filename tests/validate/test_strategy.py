@@ -9,6 +9,7 @@ import polars as pl
 import pytest
 from arch.bootstrap import optimal_block_length
 from numpy.typing import NDArray
+from scipy.stats import kurtosis, skew
 
 from tt.access import DataAccess, HoldoutError
 from tt.config import Config, load_config
@@ -177,6 +178,42 @@ def test_sharpe_matches_daily_net_returns(
     assert result.details["sharpe"] == pytest.approx(expected)
     assert result.details["buy_and_hold_sharpe"] == pytest.approx(expected_hold)
     assert result.effect == pytest.approx(expected - expected_hold)
+
+
+def test_deflated_sharpe_details_use_one_times_net_returns(
+    publish: Publish, config: Config
+) -> None:
+    result, _ = compare_strategy(
+        _prices(publish, [100, 84, 120, 96]),
+        _cost(config, 100),
+        _family(),
+        _weights([(0, 1), (1, 0)]),
+        START,
+        START + 4 * DAY,
+        SEED,
+    )
+    net = np.array([-0.01, 0.84 * 0.99 - 1, 0, 0])
+    assert result.details["sharpe_daily"] == pytest.approx(net.mean() / net.std(ddof=1))
+    assert result.details["return_skewness"] == pytest.approx(skew(net, bias=True))
+    assert result.details["return_kurtosis"] == pytest.approx(
+        kurtosis(net, fisher=False, bias=True)
+    )
+    assert result.details["return_days"] == 4
+
+
+def test_undefined_sharpe_omits_all_deflated_details(publish: Publish, config: Config) -> None:
+    result, _ = compare_strategy(
+        _prices(publish, [100, 100, 100]),
+        _cost(config, 0),
+        _family(),
+        _weights([(0, 1)]),
+        START,
+        START + 3 * DAY,
+        SEED,
+    )
+    assert {"sharpe_daily", "return_skewness", "return_kurtosis", "return_days"}.isdisjoint(
+        result.details
+    )
 
 
 @pytest.mark.parametrize("decision_day", [50, 43])

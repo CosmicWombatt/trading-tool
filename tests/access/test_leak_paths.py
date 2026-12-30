@@ -3,6 +3,7 @@ from inspect import signature
 from pathlib import Path
 
 import pytest
+from registry.conftest import CONFIRM_VISIBLE_DAILY_BARS
 from registry.conftest import count_runner as count_runner
 from registry.conftest import dev_attempt as dev_attempt
 from registry.conftest import family_file as family_file
@@ -18,6 +19,7 @@ from tt.registry import confirm as confirmation
 from tt.registry.confirm import ConfirmGrant, _open_holdout
 from tt.registry.reads import RegistryReader
 from tt.registry.runs import Attempt, Runner, RunOutput, replay, write_verdict
+from tt.validate.walkforward import walk_forward_splits
 
 SERIES_ID = "BTC.spot.test"
 H0 = datetime(2022, 1, 1, tzinfo=UTC)
@@ -60,6 +62,24 @@ def test_chartbook_replay_in_dev_stops_before_holdout(holdout_data_root: Path) -
     )
     assert visible["label_date"].to_list() == [date(2021, 12, 30)]
     assert hidden == 0
+
+
+def test_walk_forward_splits_cannot_read_dev_outcomes_past_holdout(
+    holdout_data_root: Path,
+) -> None:
+    dev = DataAccess("dev", holdout_data_root)
+    start = H0 - timedelta(days=2)
+    bars = dev.outcome_bars(SERIES_ID, "1d", start, H0)
+    decisions = bars["bar_start"].to_list()
+    ends = bars["bar_end"].to_list()
+    splits = walk_forward_splits(decisions, ends, start, H0, timedelta())
+    assert splits[0].train == (0,)
+    assert splits[0].test == (1,)
+    assert ends[splits[0].test[0]] == H0
+    assert all(ends[i] <= H0 for split in splits for i in split.train + split.test)
+
+    with pytest.raises(HoldoutError):
+        dev.outcome_bars(SERIES_ID, "1d", start, H0 + timedelta(seconds=1))
 
 
 def test_scenario_resolution_in_live_refuses_holdout_outcomes(
@@ -117,16 +137,20 @@ def test_registry_reads_hide_confirm_results(
 
         with registry._connection() as conn:
             (([first_id],),) = conn.execute("SELECT attempt_ids FROM holdout_events").fetchall()
-        write_verdict(
-            registry,
-            family_id="F0003",
-            variant_id="v1",
-            stage="confirm",
-            verdict="supported",
-            attempt_id=first_id,
-        )
+            write_verdict(
+                conn,
+                family_id="F0003",
+                variant_id="v1",
+                stage="confirm",
+                verdict="supported",
+                attempt_id=first_id,
+                decided_at=now(),
+            )
         assert_hidden(dev, first_id)
         assert_hidden(live, first_id)
+        # Remove the injected row so the real finalization can write its verdict.
+        with registry._connection() as conn:
+            conn.execute("DELETE FROM verdicts WHERE attempt_id = ?", [first_id])
         raise RuntimeError("v2 failed after visibility checks")
 
     result = confirmation.confirm(
@@ -145,7 +169,7 @@ def test_registry_reads_hide_confirm_results(
     assert_hidden(dev, second.attempt_id)
     assert set(live.runs("F0003")["attempt_id"]) == dev_ids | {first.attempt_id, second.attempt_id}
     bars = live.metrics(first.attempt_id).filter(metric="n_bars")
-    assert bars["value"].to_list() == [5.0]
+    assert bars["value"].to_list() == [CONFIRM_VISIBLE_DAILY_BARS]
     assert live.verdicts("F0003")["attempt_id"].to_list() == [first.attempt_id]
 
 

@@ -3,13 +3,19 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
-from registry.conftest import commit_config
+from registry.conftest import CONFIRM_VISIBLE_DAILY_BARS, HOLDOUT_DAILY_BARS, commit_config
 
 from tt.access import DataAccess, HoldoutError
 from tt.registry import Registry
 from tt.registry import confirm as confirmation
 from tt.registry.confirm import ConfirmError, ConfirmGrant, _open_holdout
-from tt.registry.families import family_sha256, lock_family
+from tt.registry.families import (
+    FamilyLockError,
+    family_sha256,
+    load_family,
+    lock_family,
+    trial_sha256,
+)
 from tt.registry.runs import (
     RUNNERS,
     Attempt,
@@ -17,8 +23,11 @@ from tt.registry.runs import (
     Runner,
     RunOutput,
     VerdictError,
+    config_hash,
+    git_state,
     write_verdict,
 )
+from tt.signals import SIGNALS
 
 NOW = datetime(2026, 12, 10, tzinfo=UTC)
 
@@ -60,7 +69,7 @@ def test_only_confirm_module_can_open_the_holdout() -> None:
         ("dirty attempt", "v2"),
         ("old file attempt", "v2"),
         ("dirty tree", "dirty"),
-        ("no engine", "No engine"),
+        ("unregistered signal", "unknown signal"),
         ("edited after lock", "locked file changed"),
     ],
 )
@@ -97,9 +106,8 @@ def test_preflight_refuses_unready_families(
 
     if problem == "dirty tree":
         untracked.touch()
-    if problem == "no engine":
-        for claim_type in list(RUNNERS):
-            monkeypatch.delitem(RUNNERS, claim_type)
+    if problem == "unregistered signal":
+        monkeypatch.delitem(SIGNALS, "donalt.range_reclaim@1")
     if problem == "edited after lock":
         family_file.write_bytes(family_file.read_bytes() + b"\n# edit after lock\n")
 
@@ -132,19 +140,25 @@ def test_confirm_records_each_variant_and_accepts_only_matching_verdicts(
             "SELECT attempt_id, series, value FROM metrics "
             "WHERE metric = 'n_bars' AND attempt_id IN (SELECT unnest(?)) ORDER BY attempt_id",
             [ids],
-        ).fetchall() == [(attempt_id, "BTC.spot.test", 5.0) for attempt_id in sorted(ids)]
+        ).fetchall() == [
+            (attempt_id, "BTC.spot.test", CONFIRM_VISIBLE_DAILY_BARS) for attempt_id in sorted(ids)
+        ]
 
     def verdict(attempt_id: str) -> None:
-        write_verdict(
-            registry,
-            family_id="F0003",
-            variant_id="v1",
-            stage="confirm",
-            verdict="supported",
-            attempt_id=attempt_id,
-        )
+        with registry._connection() as conn:
+            write_verdict(
+                conn,
+                family_id="F0003",
+                variant_id="v1",
+                stage="confirm",
+                verdict="supported",
+                attempt_id=attempt_id,
+                decided_at=NOW,
+            )
 
-    verdict(ids[0])
+    assert [row.attempt_id for row in result.verdicts] == ids
+    with pytest.raises(VerdictError, match="already written"):
+        verdict(ids[0])
     with registry._connection() as conn:
         conn.execute(
             "INSERT INTO runs SELECT * REPLACE ('wrong-hash' AS attempt_id, ? AS family_sha256) "
@@ -195,18 +209,28 @@ def test_error_before_execute_creates_a_confirm_attempt(
     family_file: Path,
     ready: list[Attempt],
     count_runner: Runner,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     digest = family_sha256(family_file)
+    family = load_family(family_file)
+    trial_hash = trial_sha256(family, family.variants[1])
     seen = []
 
-    def edit_after_running(*args) -> RunOutput:
-        seen.append(args[2].id)
-        metrics = count_runner(*args)
-        family_file.write_bytes(family_file.read_bytes() + b"\n# changed during confirmation\n")
-        return metrics
+    original = confirmation.execute
+    commit, _ = git_state(run_repo)
 
+    def runner(*args) -> RunOutput:
+        seen.append(args[2].id)
+        return count_runner(*args)
+
+    def fail_before_recording(*args, **kwargs) -> Attempt:
+        if args[4] == "v2":
+            raise FamilyLockError("setup failed before execute recorded a row")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(confirmation, "execute", fail_before_recording)
     result = confirmation.confirm(
-        registry, run_repo, run_repo / "data", "F0003", "F0003", now=now, runner=edit_after_running
+        registry, run_repo, run_repo / "data", "F0003", "F0003", now=now, runner=runner
     )
     first, second = result.attempts
     assert seen == ["v1"]
@@ -220,7 +244,7 @@ def test_error_before_execute_creates_a_confirm_attempt(
             """
             SELECT family_id, variant_id, mode, start, "end", initiator, family_sha256,
                 git_commit, snapshot_id, config_hash, run_key, git_dirty, seed, status, error,
-                started_at, finished_at
+                started_at, finished_at, trial_sha256
             FROM runs WHERE attempt_id = ?
             """,
             [second.attempt_id],
@@ -232,16 +256,17 @@ def test_error_before_execute_creates_a_confirm_attempt(
             date(2025, 12, 31),
             "owner",
             digest,
+            commit,
+            "S-covering",
+            config_hash(run_repo),
             "",
-            "",
-            "",
-            "",
-            True,
+            False,
             20261209,
             "error",
             second.error,
             NOW,
             NOW,
+            trial_hash,
         )
 
 
@@ -271,7 +296,9 @@ def test_interruption_is_recorded_once_and_reraised(
     assert result.not_run == []
     assert [(attempt.attempt_id, attempt.status) for attempt in result.attempts] == attempts
     assert result.attempts[1].error == "KeyboardInterrupt: interrupted"
-    assert Metric("BTC.spot.test", "n_bars", 5.0) in result.attempts[0].metrics
+    assert (
+        Metric("BTC.spot.test", "n_bars", CONFIRM_VISIBLE_DAILY_BARS) in result.attempts[0].metrics
+    )
 
 
 def test_interrupted_confirmation_finishes_without_preflight_or_runs(
@@ -325,7 +352,7 @@ def test_settings_failure_does_not_open_the_holdout(
     def broken(_root: Path) -> None:
         raise RuntimeError("settings unreadable")
 
-    monkeypatch.setattr(confirmation, "load_settings", broken)
+    monkeypatch.setattr(confirmation, "load_config", broken)
     with pytest.raises(RuntimeError, match="settings unreadable"):
         confirmation.confirm(registry, run_repo, run_repo / "data", "F0003", "F0003", now=now)
     assert holdout_events(registry) == []
@@ -362,6 +389,6 @@ def test_runner_can_read_holdout_during_confirmation(
     )
     assert [attempt.status for attempt in result.attempts] == ["ok", "ok"]
     assert [attempt.metrics for attempt in result.attempts] == [
-        [Metric("BTC.spot.test", "outcome_bars", 4.0)],
-        [Metric("BTC.spot.test", "outcome_bars", 4.0)],
+        [Metric("BTC.spot.test", "outcome_bars", HOLDOUT_DAILY_BARS)],
+        [Metric("BTC.spot.test", "outcome_bars", HOLDOUT_DAILY_BARS)],
     ]

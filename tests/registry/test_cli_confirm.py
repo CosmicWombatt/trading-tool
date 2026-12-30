@@ -1,5 +1,6 @@
+import subprocess
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -34,7 +35,7 @@ def test_cli_confirms_only_after_typed_family_id(ready: list[Attempt]) -> None:
         "It cannot be undone."
     ) in before
     assert "v1" in after and "v2" in after and "ok" in after
-    assert "BTC.spot.test n_bars 5.0" in after
+    assert after.count("Verdict: insufficient evidence") == 2
 
 
 def test_cli_refuses_wrong_input(registry: Registry, ready: list[Attempt]) -> None:
@@ -158,7 +159,7 @@ def test_cli_recovers_saved_metrics_and_missing_variants(
     result = CliRunner().invoke(cli.app, ARGS, input="F0003\n")
     assert result.exit_code == 1, result.output
     assert "v1 ok" in result.output
-    assert "BTC.spot.test n_bars 5.0" in result.output
+    assert "Verdict: insufficient evidence" in result.output
     assert "v2 not run (confirmation was interrupted)" in result.output
     assert "final" in result.output.lower()
     with registry._connection() as conn:
@@ -186,3 +187,62 @@ def test_cli_warns_when_an_exception_escapes_after_opening(
     assert "database unavailable" in result.output
     assert ("holdout is used" in result.output.lower()) is opened
     assert ("run tt confirm F0003 again to finalise" in result.output) is opened
+
+
+def test_cli_requires_dev_runs_on_current_commit(
+    registry: Registry,
+    run_repo: Path,
+    ready: list[Attempt],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    subprocess.run(
+        ["git", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "New revision"],
+        cwd=run_repo,
+        check=True,
+        capture_output=True,
+    )
+    runner = CliRunner()
+    result = runner.invoke(cli.app, ARGS, input="F0003\n")
+    assert result.exit_code == 1, result.output
+    assert "The code changed since the dev runs. Run tt dev run F0003 again" in result.output
+    assert "v1" in result.output and "v2" in result.output
+    assert "Type F0003 to confirm" not in result.output
+    with registry._connection() as conn:
+        assert conn.execute("SELECT * FROM holdout_events").fetchall() == []
+    monkeypatch.setattr(cli, "now", lambda: NOW + timedelta(seconds=1))
+    dev = runner.invoke(cli.app, ["dev", "run", "F0003"])
+    assert dev.exit_code == 0, dev.output
+    assert runner.invoke(cli.app, ARGS, input="F0003\n").exit_code == 0
+
+
+def test_recovery_reports_a_successful_run_recorded_from_a_dirty_tree(
+    registry: Registry,
+    run_repo: Path,
+    ready: list[Attempt],
+) -> None:
+    grant = _open_holdout(registry, run_repo, "F0003", "F0003", initiator="owner", now=cli.now)
+    for variant in ("v1", "v2"):
+        attempt = execute(
+            registry,
+            run_repo,
+            run_repo / "data",
+            "F0003",
+            variant,
+            "confirm",
+            date(2022, 1, 1),
+            date(2025, 12, 31),
+            initiator="owner",
+            now=cli.now,
+            grant=grant,
+        )
+        assert attempt.status == "ok"
+    # A saved run from before confirmation pinned the clean state.
+    with registry._connection() as conn:
+        conn.execute(
+            "UPDATE runs SET git_dirty = TRUE WHERE mode = 'confirm' AND variant_id = 'v2'"
+        )
+    result = CliRunner().invoke(cli.app, ARGS, input="F0003\n")
+    first, second = result.output.split("v2 ok", 1)
+    assert "Verdict: insufficient evidence" in first
+    assert "the run was recorded from a dirty working tree" in second
+    assert result.exit_code == 1, result.output

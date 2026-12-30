@@ -90,7 +90,7 @@ class RegistryReader:
             LEFT JOIN families f ON r.family_id = f.family_id
             WHERE ({_VISIBLE_RUN})
                 AND (? IS NULL OR t.family_id = ?)
-            ORDER BY t.family_id, t.variant_id, t.params_sha256
+            ORDER BY t.family_id, t.variant_id, t.trial_sha256
             """,
             family_id,
             family_id,

@@ -3,13 +3,14 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from select import select
 
 import polars as pl
 import pytest
+from registry.conftest import CONFIRM_VISIBLE_DAILY_BARS
 from registry.conftest import count_runner as count_runner
 from registry.conftest import dev_attempt as dev_attempt
 from registry.conftest import family_file as family_file
@@ -48,9 +49,10 @@ def test_confirm_reads_use_availability_cutoff(
     holdout_data_root: Path, grant: ConfirmGrant
 ) -> None:
     access = DataAccess("confirm", holdout_data_root, grant=grant)
-    starts = ("2021-12-30", "2021-12-31", "2022-01-01", "2022-01-02", "2025-12-30")
+    first, last = midnight("2021-12-30"), midnight("2025-12-30")
+    starts = [first + timedelta(days=offset) for offset in range((last - first).days + 1)]
     bars = access.bars(SERIES_ID, "1d")
-    assert sorted(bars["bar_start"].to_list()) == [midnight(day) for day in starts]
+    assert sorted(bars["bar_start"].to_list()) == starts
     observations = access.observations("US.macro.TEST")
     assert sorted(observations["available_at"].to_list()) == [
         datetime.fromisoformat(stamp)
@@ -174,7 +176,7 @@ def test_confirm_read_retries_until_another_process_releases_registry(
             assert process.returncode == 0
 
         monkeypatch.setattr(registry_module, "sleep", release)
-        assert access.bars(SERIES_ID, "1d").height == 5
+        assert access.bars(SERIES_ID, "1d").height == CONFIRM_VISIBLE_DAILY_BARS
     assert waits == [0.1]
 
 
@@ -219,7 +221,20 @@ def test_confirm_grant_cannot_be_rebuilt_from_registry_rows(
             "FROM holdout_events JOIN families USING (family_id)"
         ).fetchall()
     assert len(bytes.fromhex(grant.secret)) == 32
-    assert secret_hash == sha256(grant.secret.encode()).hexdigest()
+    inputs = grant._inputs
+    assert inputs is not None
+    pinned = (
+        grant.secret,
+        inputs.snapshot_id,
+        inputs.git_commit,
+        inputs.config_hash,
+        "2022-01-01",
+        "2025-12-31",
+        inputs.family_sha256,
+        repr(inputs.family),
+        repr(inputs.config),
+    )
+    assert secret_hash == sha256("\0".join(pinned).encode()).hexdigest()
     assert grant.secret not in repr(grant)
     for guess in ("0" * 64, secret_hash):
         with pytest.raises(HoldoutError):
@@ -240,12 +255,27 @@ def test_confirm_bars_exclude_a_bar_ending_after_the_holdout(
         .otherwise(pl.col("available_at"))
         .alias("available_at")
     )
-    path = holdout_data_root / "curated/snapshots/S2"
-    path.mkdir()
-    (path / "quality.json").write_text("{}", encoding="utf-8")
+    # The grant only reads the snapshot it was opened on, so change that one in place.
+    assert grant._inputs is not None
+    path = holdout_data_root / "curated/snapshots" / grant._inputs.snapshot_id
     bars.write_parquet(path / "bars.parquet")
 
-    access = DataAccess("confirm", holdout_data_root, snapshot_id="S2", grant=grant)
+    access = DataAccess("confirm", holdout_data_root, grant=grant)
     assert access.bars(SERIES_ID, "1d").filter(pl.col("available_at") == early)[
         "bar_end"
     ].to_list() == [holdout_end]
+
+
+def test_confirm_grant_rejects_a_changed_holdout_window(
+    holdout_data_root: Path,
+    grant: ConfirmGrant,
+) -> None:
+    inputs = grant._inputs
+    assert inputs is not None
+    altered = replace(inputs.holdout, holdout_end=inputs.holdout.holdout_end + timedelta(days=1))
+    with pytest.raises(HoldoutError):
+        DataAccess(
+            "confirm",
+            holdout_data_root,
+            grant=replace(grant, _inputs=replace(inputs, holdout=altered)),
+        )

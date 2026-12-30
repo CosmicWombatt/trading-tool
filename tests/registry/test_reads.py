@@ -2,6 +2,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
+from registry.conftest import DEV_START
 
 from tt.registry import Registry
 from tt.registry.families import lock_family
@@ -19,7 +20,7 @@ def test_registry_read_modes(registry: Registry, run_repo: Path, count_runner: R
         "F0003",
         "v1",
         "dev",
-        date(2013, 1, 1),
+        DEV_START,
         date(2021, 12, 31),
         initiator="codex",
         now=lambda: now,
@@ -29,9 +30,10 @@ def test_registry_read_modes(registry: Registry, run_repo: Path, count_runner: R
 
     with registry._connection() as conn:
         conn.execute(
-            "INSERT INTO verdicts (family_id, variant_id, stage, verdict, attempt_id) "
-            "VALUES ('F0003', 'v1', 'dev', 'supported', ?)",
-            [dev_attempt.attempt_id],
+            "INSERT INTO verdicts (family_id, variant_id, stage, verdict, p_value, q_value, "
+            "n_tests, attempt_id, decided_at) VALUES ('F0003', 'v1', 'dev', 'supported', "
+            "0.01, 0.02, 2, ?, ?)",
+            [dev_attempt.attempt_id, now],
         )
         for mode, variant, stage in (("confirm", "v2", "confirm"), ("live", "v3", "forward")):
             attempt_id = f"{mode}-attempt"
@@ -52,9 +54,10 @@ def test_registry_read_modes(registry: Registry, run_repo: Path, count_runner: R
                 [attempt_id, now, now],
             )
             conn.execute(
-                "INSERT INTO verdicts (family_id, variant_id, stage, verdict, attempt_id) "
-                "VALUES ('F0003', ?, ?, 'supported', ?)",
-                [variant, stage, attempt_id],
+                "INSERT INTO verdicts (family_id, variant_id, stage, verdict, p_value, q_value, "
+                "n_tests, attempt_id, decided_at) VALUES ('F0003', ?, ?, 'supported', "
+                "0.02, 0.06, 3, ?, ?)",
+                [variant, stage, attempt_id, now],
             )
             conn.execute(
                 "INSERT INTO trials SELECT * REPLACE (? AS variant_id, ? AS first_attempt_id) "
@@ -70,6 +73,9 @@ def test_registry_read_modes(registry: Registry, run_repo: Path, count_runner: R
             assert dev.metrics(attempt_id).is_empty()
             assert dev.trades(attempt_id).is_empty()
         assert dev.verdicts("F0003")["stage"].to_list() == ["dev"]
+        assert dev.verdicts().select(
+            "p_value", "q_value", "n_tests", "deflated_sharpe", "decided_at"
+        ).rows() == [(0.01, 0.02, 2, None, now)]
         assert dev.trials("F0003")["first_attempt_id"].to_list() == [dev_attempt.attempt_id]
 
     dev = RegistryReader(registry, "dev")
@@ -91,6 +97,9 @@ def test_registry_read_modes(registry: Registry, run_repo: Path, count_runner: R
     assert live.metrics("confirm-attempt")["value"].to_list() == [3.0]
     assert live.trades("confirm-attempt").height == 1
     assert live.verdicts()["stage"].to_list() == ["dev", "confirm", "forward"]
+    assert live.verdicts().filter(stage="confirm").select(
+        "p_value", "q_value", "n_tests", "deflated_sharpe", "decided_at"
+    ).rows() == [(0.02, 0.06, 3, None, now)]
     assert set(live.trials()["first_attempt_id"]) == live_attempts | {"confirm-attempt"}
     assert_dev()
 
