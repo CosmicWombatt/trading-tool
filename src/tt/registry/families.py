@@ -13,12 +13,35 @@ import yaml
 from yaml.constructor import ConstructorError
 from yaml.nodes import MappingNode
 
-from tt.config import ConfigError, _ConfigFile, _ConfigLoader
+from tt.config import SERIES_TYPES, ConfigError, _ConfigFile, _ConfigLoader
 from tt.registry import Registry
 
 _FAMILY_ID = re.compile(r"F[0-9]{4}")
 _SIGNAL = re.compile(r"[a-z0-9_.]+@[0-9]+")
-_CLAIM_TYPES = {"event", "timing_window", "state_filter", "strategy", "scenario_record"}
+_COLUMN = re.compile(r"[a-z][a-z0-9_]*")
+_OUTCOME_SERIES_TYPES = SERIES_TYPES - {"futures", "monthly_context"}
+_OUTCOME_SETTINGS = {
+    "event": ({"target_before_invalidation", "forward_return"}, {"direction", "max_bars"}),
+    "timing_window": (
+        {"turn_in_window"},
+        {"direction", "detector", "span", "confirm_within_bars"},
+    ),
+    "state_filter": ({"forward_return", "max_drawdown"}, {"direction", "max_bars"}),
+    "strategy": ({"sharpe_difference", "drawdown_difference"}, set[str]()),
+    "scenario_record": ({"target_before_invalidation"}, set[str]()),
+}
+_DIRECTIONS = {
+    "event": ("up", "down"),
+    "timing_window": ("low", "high"),
+    "state_filter": ("higher", "lower"),
+}
+_COMPARATOR_KINDS = {
+    "event": "matched_random_events",
+    "timing_window": "random_windows",
+    "state_filter": "complement_state",
+    "strategy": "buy_and_hold",
+    "scenario_record": "matched_random_starts",
+}
 _TIMEFRAMES = {"1d", "1w", "1M"}
 _REQUIRED_FIELDS = {
     "id",
@@ -160,10 +183,89 @@ def _finite(file: _ConfigFile, value: object, key: str) -> float:
     return number
 
 
-def _mapping_with_kind(file: _ConfigFile, key: str) -> dict[object, object]:
-    data = file.expect(file.data.get(key), dict, key)
-    file.string(data.get("kind"), f"{key}.kind")
-    return data
+def _mapping_with_kind(file: _ConfigFile, key: str) -> tuple[dict[str, object], str]:
+    data = file.mapping(file.data.get(key), key)
+    return data, file.string(data.get("kind"), f"{key}.kind")
+
+
+def _versioned_signal(file: _ConfigFile, value: object, key: str) -> str:
+    signal = file.string(value, key)
+    if not _SIGNAL.fullmatch(signal):
+        raise file.error(key, "expected a lowercase signal name followed by @ and a version")
+    return signal
+
+
+def _event_levels(file: _ConfigFile, data: dict[str, object]) -> None:
+    target, invalidation = (
+        file.string(data[name], f"outcome.{name}") for name in ("target", "invalidation")
+    )
+    for name, column in (("target", target), ("invalidation", invalidation)):
+        if not _COLUMN.fullmatch(column) or column in {"available_at", "value"}:
+            raise file.error(f"outcome.{name}", "expected a lowercase price column identifier")
+    if target == invalidation:
+        raise file.error("outcome.invalidation", "must differ from outcome.target")
+
+
+def _timing_window(file: _ConfigFile, data: dict[str, object]) -> None:
+    _versioned_signal(file, data["detector"], "outcome.detector")
+    file.positive_int(data["confirm_within_bars"], "outcome.confirm_within_bars")
+    span = file.mapping(data["span"], "outcome.span")
+    _check_keys(file, span, "outcome.span.", {"from_bars", "to_bars"})
+    start = file.positive_int(span["from_bars"], "outcome.span.from_bars")
+    end = file.positive_int(span["to_bars"], "outcome.span.to_bars")
+    if end <= start:
+        raise file.error("outcome.span.to_bars", "must be greater than outcome.span.from_bars")
+
+
+def _outcome(file: _ConfigFile, claim_type: str, instrument: str) -> dict[object, object]:
+    data, kind = _mapping_with_kind(file, "outcome")
+    kinds, fields = _OUTCOME_SETTINGS[claim_type]
+    if kind not in kinds:
+        raise file.error("outcome.kind", f"expected {' or '.join(sorted(kinds))} for {claim_type}")
+    required = {"kind", "series"} | fields
+    event_levels = claim_type == "event" and kind == "target_before_invalidation"
+    if event_levels:
+        required |= {"target", "invalidation"}
+    _check_keys(file, data, "outcome.", required)
+
+    series = file.string(data["series"], "outcome.series")
+    parts = series.split(".")
+    if len(parts) != 3 or not parts[2].strip():
+        raise file.error("outcome.series", "expected <instrument>.<type>.<name>")
+    if parts[0] != instrument:
+        raise file.error("outcome.series", f"must belong to instrument {instrument}")
+    if parts[1] not in _OUTCOME_SERIES_TYPES:
+        raise file.error("outcome.series", f"unsupported series type {parts[1]!r}")
+
+    if "direction" in required:
+        direction = file.string(data["direction"], "outcome.direction")
+        directions = _DIRECTIONS[claim_type]
+        if direction not in directions:
+            raise file.error("outcome.direction", f"expected {' or '.join(directions)}")
+    if "max_bars" in required:
+        file.positive_int(data["max_bars"], "outcome.max_bars")
+    if event_levels:
+        _event_levels(file, data)
+    if claim_type == "timing_window":
+        _timing_window(file, data)
+    return dict[object, object](data.items())
+
+
+def _comparator(file: _ConfigFile, claim_type: str) -> dict[object, object]:
+    data, kind = _mapping_with_kind(file, "comparator")
+    expected_kind = _COMPARATOR_KINDS[claim_type]
+    if kind != expected_kind:
+        raise file.error("comparator.kind", f"expected {expected_kind} for {claim_type}")
+    matched = claim_type in {"event", "scenario_record"}
+    required = {"kind", "draws", "match_on"} if matched else {"kind", "draws"}
+    _check_keys(file, data, "comparator.", required)
+    if file.expect(data["draws"], int, "comparator.draws") < 1000:
+        raise file.error("comparator.draws", "must be at least 1000")
+    if matched:
+        match_on = file.expect(data["match_on"], list, "comparator.match_on")
+        if match_on not in (["trend_state", "vol_tercile"], ["vol_tercile", "trend_state"]):
+            raise file.error("comparator.match_on", "expected both trend_state and vol_tercile")
+    return dict[object, object](data.items())
 
 
 def _evidence_required(file: _ConfigFile) -> dict[str, float | int]:
@@ -190,14 +292,12 @@ def _validate_family(file: _ConfigFile) -> Family:
     if not _FAMILY_ID.fullmatch(family_id) or not file.path.name.startswith(f"{family_id}-"):
         raise file.error("id", "expected F followed by four digits, matching the file name prefix")
     claim_type = file.string(data["claim_type"], "claim_type")
-    if claim_type not in _CLAIM_TYPES:
+    if claim_type not in _OUTCOME_SETTINGS:
         raise file.error("claim_type", f"unknown claim type {claim_type!r}")
     timeframe = file.string(data["timeframe"], "timeframe")
     if timeframe not in _TIMEFRAMES:
         raise file.error("timeframe", "expected 1d, 1w or 1M")
-    signal = file.string(data["signal"], "signal")
-    if not _SIGNAL.fullmatch(signal):
-        raise file.error("signal", "expected a lowercase signal name followed by @ and a version")
+    signal = _versioned_signal(file, data["signal"], "signal")
     minimum_effect = _finite(file, data["minimum_worthwhile_effect"], "minimum_worthwhile_effect")
     if not minimum_effect > 0:
         raise file.error("minimum_worthwhile_effect", "must be positive")
@@ -207,16 +307,19 @@ def _validate_family(file: _ConfigFile) -> Family:
         if not _FAMILY_ID.fullmatch(supersedes) or supersedes == family_id:
             raise file.error("supersedes", "expected a different family id (F and four digits)")
     inspiration = file.string(data["inspiration"], "inspiration") if "inspiration" in data else None
+    instrument = file.string(data["instrument"], "instrument")
+    if claim_type == "strategy" and instrument == "ASX200":
+        raise file.error("instrument", "ASX200 strategy dividends and currency are not handled yet")
     return Family(
         id=family_id,
         question=file.string(data["question"], "question"),
         claim_type=claim_type,
-        instrument=file.string(data["instrument"], "instrument"),
+        instrument=instrument,
         timeframe=timeframe,
         signal=signal,
         variants=_variants(file),
-        outcome=_mapping_with_kind(file, "outcome"),
-        comparator=_mapping_with_kind(file, "comparator"),
+        outcome=_outcome(file, claim_type, instrument),
+        comparator=_comparator(file, claim_type),
         minimum_worthwhile_effect=minimum_effect,
         evidence_required=_evidence_required(file),
         registered_at=file.date(data["registered_at"], "registered_at"),

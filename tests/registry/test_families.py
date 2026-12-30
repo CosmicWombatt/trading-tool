@@ -1,9 +1,11 @@
 import hashlib
+import re
 from datetime import UTC, date, datetime
 from pathlib import Path
 
 import duckdb
 import pytest
+import yaml
 
 from tt.chartbook.scenarios import ScenarioStore
 from tt.registry import Registry
@@ -19,6 +21,71 @@ from tt.registry.families import (
 
 LOCKED_AT = datetime(2026, 12, 9, 10, tzinfo=UTC)
 NEXT_DAY = datetime(2026, 12, 10, tzinfo=UTC)
+MISSING = object()
+CLAIM_SETTINGS = {
+    "event-target": (
+        "event",
+        "{kind: target_before_invalidation, direction: up, max_bars: 26, "
+        "target: range_high, invalidation: reclaim_bar_low}",
+        "matched_random_events",
+    ),
+    "event-return": (
+        "event",
+        "{kind: forward_return, direction: down, max_bars: 1}",
+        "matched_random_events",
+    ),
+    "timing": (
+        "timing_window",
+        "{kind: turn_in_window, direction: low, detector: turn.swing@1, "
+        "span: {from_bars: 1, to_bars: 8}, confirm_within_bars: 1}",
+        "random_windows",
+    ),
+    "state-return": (
+        "state_filter",
+        "{kind: forward_return, direction: higher, max_bars: 3}",
+        "complement_state",
+    ),
+    "state-drawdown": (
+        "state_filter",
+        "{kind: max_drawdown, direction: lower, max_bars: 3}",
+        "complement_state",
+    ),
+    "strategy-sharpe": ("strategy", "{kind: sharpe_difference}", "buy_and_hold"),
+    "strategy-drawdown": ("strategy", "{kind: drawdown_difference}", "buy_and_hold"),
+    "scenario": ("scenario_record", "{kind: target_before_invalidation}", "matched_random_starts"),
+}
+
+
+def write_settings(
+    path: Path,
+    case: str,
+    *,
+    instrument: str = "BTC",
+    series: str = "BTC.spot.bitstamp",
+    key: str | None = None,
+    value: object = MISSING,
+) -> dict:
+    claim_type, outcome, comparator_kind = CLAIM_SETTINGS[case]
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["claim_type"] = claim_type
+    data["instrument"] = instrument
+    data["outcome"] = {"series": series, **yaml.safe_load(outcome)}
+    data["comparator"] = {"kind": comparator_kind, "draws": 1000}
+    if comparator_kind == "matched_random_events":
+        data["comparator"]["match_on"] = ["trend_state", "vol_tercile"]
+    if comparator_kind == "matched_random_starts":
+        data["comparator"]["match_on"] = ["vol_tercile", "trend_state"]
+    if key is not None:
+        *parents, name = key.split(".")
+        settings = data
+        for parent in parents:
+            settings = settings[parent]
+        if value is MISSING:
+            del settings[name]
+        else:
+            settings[name] = value
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return data
 
 
 def test_load_family(family_file: Path) -> None:
@@ -29,6 +96,112 @@ def test_load_family(family_file: Path) -> None:
     assert family.variants[0].params == {"min_range_weeks": 8, "reclaim_closes": 1}
     assert family.registered_at == date(2026, 12, 10)
     assert family.supersedes is None
+
+
+@pytest.mark.parametrize("case", CLAIM_SETTINGS)
+def test_load_claim_settings(family_file: Path, case: str) -> None:
+    data = write_settings(family_file, case)
+    family = load_family(family_file)
+    assert family.claim_type == data["claim_type"]
+    assert family.outcome == data["outcome"]
+    assert family.comparator == data["comparator"]
+
+
+@pytest.mark.parametrize(
+    ("case", "key", "value"),
+    [
+        ("event-target", "outcome.kind", MISSING),
+        ("event-target", "outcome.kind", "max_drawdown"),
+        ("event-target", "outcome.series", MISSING),
+        ("event-target", "outcome.series", "XAU.spot.dukascopy"),
+        ("event-target", "outcome.series", "BTC.futures.cme"),
+        ("event-target", "outcome.series", "BTC.monthly_context.pink_sheet"),
+        ("event-target", "outcome.series", "BTC.macro.test"),
+        ("event-target", "outcome.series", "BTC.bitstamp"),
+        ("event-target", "outcome.series", "BTC.spot."),
+        ("event-target", "outcome.series", "BTC.spot.bitstamp.daily"),
+        ("event-target", "outcome.direction", "higher"),
+        ("event-target", "outcome.direction", MISSING),
+        ("event-target", "outcome.max_bars", True),
+        ("event-target", "outcome.max_bars", 0),
+        ("event-return", "outcome.max_bars", MISSING),
+        ("event-target", "outcome.extra", 1),
+        ("event-target", "outcome.target", MISSING),
+        ("event-target", "outcome.target", "RangeHigh"),
+        ("event-target", "outcome.target", "available_at"),
+        ("event-target", "outcome.invalidation", "value"),
+        ("event-target", "outcome.invalidation", "range-high"),
+        ("event-target", "outcome.invalidation", "range_high"),
+        ("event-target", "outcome.invalidation", MISSING),
+        ("event-return", "outcome.target", "range_high"),
+        ("scenario", "outcome.invalidation", "range_low"),
+        ("scenario", "outcome.direction", "up"),
+        ("strategy-sharpe", "outcome.direction", "higher"),
+        ("state-return", "outcome.direction", "up"),
+        ("timing", "outcome.direction", "down"),
+        ("timing", "outcome.detector", MISSING),
+        ("timing", "outcome.detector", "turn.swing@latest"),
+        ("timing", "outcome.span", MISSING),
+        ("timing", "outcome.span", [1, 8]),
+        ("timing", "outcome.span.from_bars", MISSING),
+        ("timing", "outcome.span.to_bars", MISSING),
+        ("timing", "outcome.span.extra", 1),
+        ("timing", "outcome.span.from_bars", 0),
+        ("timing", "outcome.span.to_bars", True),
+        ("timing", "outcome.span.to_bars", 1),
+        ("timing", "outcome.span.to_bars", 0),
+        ("timing", "outcome.confirm_within_bars", MISSING),
+        ("timing", "outcome.confirm_within_bars", True),
+        ("timing", "outcome.confirm_within_bars", 0),
+        ("event-target", "comparator.kind", MISSING),
+        ("event-target", "comparator.kind", "matched_random_starts"),
+        ("event-target", "comparator.extra", 1),
+        ("event-target", "comparator.draws", MISSING),
+        ("event-target", "comparator.draws", 999),
+        ("event-target", "comparator.draws", 1000.0),
+        ("event-target", "comparator.draws", True),
+        ("event-target", "comparator.match_on", MISSING),
+        ("event-target", "comparator.match_on", ["trend_state"]),
+        ("event-target", "comparator.match_on", ["trend_state", "trend_state"]),
+        ("scenario", "comparator.match_on", ["trend_state", "volatility"]),
+        ("timing", "comparator.match_on", ["trend_state", "vol_tercile"]),
+    ],
+)
+def test_refuse_claim_settings(family_file: Path, case: str, key: str, value: object) -> None:
+    write_settings(family_file, case, key=key, value=value)
+    with pytest.raises(FamilyError, match=re.escape(f"{family_file}: {key}:")):
+        load_family(family_file)
+
+
+def test_refuse_reversed_span(family_file: Path) -> None:
+    write_settings(family_file, "timing", key="outcome.span.from_bars", value=9)
+    with pytest.raises(FamilyError, match=re.escape(f"{family_file}: outcome.span.to_bars:")):
+        load_family(family_file)
+
+
+def test_refuse_asx200_strategy(family_file: Path) -> None:
+    write_settings(
+        family_file, "strategy-sharpe", instrument="ASX200", series="ASX200.tradable.STW"
+    )
+    with pytest.raises(
+        FamilyError, match=re.escape(f"{family_file}: instrument:") + ".*dividends.*currency"
+    ):
+        load_family(family_file)
+
+
+def test_load_asx200_event(family_file: Path) -> None:
+    write_settings(family_file, "event-return", instrument="ASX200", series="ASX200.spot.yahoo")
+    assert load_family(family_file).instrument == "ASX200"
+
+
+def test_cannot_lock_invalid_family(tmp_path: Path, family_file: Path) -> None:
+    write_settings(family_file, "event-target", key="outcome.series")
+    db_path = tmp_path / "tt.duckdb"
+    registry = Registry(db_path)
+    with pytest.raises(FamilyError, match=re.escape(f"{family_file}: outcome.series:")):
+        lock_family(registry, tmp_path, "F0003", LOCKED_AT)
+    with duckdb.connect(str(db_path)) as connection:
+        assert connection.execute("SELECT family_id FROM families").fetchall() == []
 
 
 @pytest.mark.parametrize(
