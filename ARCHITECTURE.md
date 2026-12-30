@@ -266,11 +266,11 @@ A price input is that series' bars in the signal's timeframe; any other input is
 
 - `recompute`: its only input is the bars of the family's outcome series, so it can be recomputed on a resampled price history. Refused if it has any other input.
 - `linked`: everything else, including on-chain metrics that contain price. This is the default because it is the strictest.
-- `none`: no input contains or is derived from the price. The reason goes in `source_note`.
+- `none`: no input contains or is derived from the price. The reason goes in `source_note`. Refused for price series and on-chain data of the same instrument.
 
 ### 6.2 Look-ahead test (mandatory per signal)
 
-For random times t, compute on data truncated at t and compare to the full-history output at t. Any difference fails. One parametrised pytest runs over every registered signal and detector.
+For random times t, compute on data truncated at t and compare to the full-history output at t. Any difference fails. The times include every input's publication times and the moment before each, because a signal with rare events leaks only then. One parametrised pytest runs over every registered signal and detector.
 
 ### 6.3 Playbooks
 
@@ -364,7 +364,7 @@ Comparators live in `src/tt/validate/` and are pure functions of guarded data, t
 
 The p-value (2.4) asks how often luck alone gives an effect at least as large. Each draw builds a price history in which the state cannot predict returns:
 
-- The daily bars of the outcome series inside the window are resampled with the stationary bootstrap, mean block 20 bars. Each resampled bar keeps its open, high, low and close as ratios to the close before it, and the bars are chained from the last close before the window (or the first close in it). Dates and `available_at` stay those of the real calendar, history before the window is unchanged, and weekly and monthly bars are rebuilt from the daily ones by the curation rules.
+- The daily bars of the outcome series inside the window are resampled with the stationary bootstrap, mean block 20 bars, capped at a fifth of the sample. Volume is not resampled and is hidden from the signal. Each resampled bar keeps its open, high, low and close as ratios to the close before it, and the bars are chained from the last close before the window (or the first close in it). Dates and `available_at` stay those of the real calendar, history before the window is unchanged, and weekly and monthly bars are rebuilt from the daily ones by the curation rules.
 - For a `recompute` signal the state is computed again on the new history. For `linked` and `none` signals the real states are kept.
 - Outcomes and the effect are then measured by the same rules as for the real data, giving a p-value by the common rule above. For `linked` signals it is doubled, to at most 1.
 
