@@ -1,6 +1,6 @@
 # Trading Tool — Architecture
 
-Status: v0.3.5, 2026-12-30 (Phase 2.4 signal interface in §6.1, state-filter p-value in §7.3, trials in §7.5, verdicts and walk-forward in §7.6, synthetic suite in §10; Phase 2.1 access boundaries, family checks and registry rules in §7; session bars, folding and source releases in §4.5 and §4.7; observations and release rules in §4.5; Phase 1b design calls in §4; v0.3 revised after external review of v0.2). Read with PRD.md. Phases 1–3 are specified in detail; later phases are outlined and will be refined when reached.
+Status: v0.3.6, 2026-12-30 (Phase 3.1 range reclaim example in §7.2; Phase 2.4 signal interface in §6.1, state-filter p-value in §7.3, trials in §7.5, verdicts and walk-forward in §7.6, synthetic suite in §10; Phase 2.1 access boundaries, family checks and registry rules in §7; session bars, folding and source releases in §4.5 and §4.7; observations and release rules in §4.5; Phase 1b design calls in §4; v0.3 revised after external review of v0.2). Read with PRD.md. Phases 1–3 are specified in detail; later phases are outlined and will be refined when reached.
 
 ## 1. Overview
 
@@ -315,14 +315,15 @@ instrument: BTC
 timeframe: 1w
 signal: donalt.range_reclaim@1
 variants:                       # every variant to be evaluated, fixed up front
-  - { id: v1, params: { min_range_weeks: 8,  reclaim_closes: 1 } }
-  - { id: v2, params: { min_range_weeks: 12, reclaim_closes: 2 } }
-outcome: { kind: target_before_invalidation, series: BTC.spot.bitstamp, direction: up, target: range_high, invalidation: reclaim_bar_low, max_bars: 26 }
+  - { id: v1, params: { range_weeks: 6, reclaim_within_weeks: 8 } }
+  - { id: v2, params: { range_weeks: 8, reclaim_within_weeks: 8 } }
+outcome: { kind: target_before_invalidation, series: BTC.spot.bitstamp, direction: up, target: range_high, invalidation: reclaim_bar_low, max_bars: 13 }
 comparator: { kind: matched_random_events, match_on: [trend_state, vol_tercile], draws: 2000 }
 minimum_worthwhile_effect: 0.10      # hit-rate difference
-evidence_required: { q_value_max: 0.10, effect_ci_excludes: 0, min_independent_events: 20 }
+evidence_required: { q_value_max: 0.10, effect_ci_excludes: 0, min_independent_events: 10 }
 inspiration: "Owner observation of 2023 BTC price action"   # disclosed per PRD §8
-registered_at: 2026-12-10
+registered_at: 2026-12-30
+start: 2013-01-01
 ```
 
 `tt families lock F0003` stores the file's SHA-256 (of its exact bytes) in the registry. Nothing can stop a file being edited on disk, so every command that uses a family (dev runs, replay, confirm) compares the file with its lock and refuses a locked family whose file changed: a change is a new family. Required fields: `id` (`F` and four digits, matching the file name prefix), `question`, `claim_type` (one of §7.3), `instrument`, `timeframe`, `signal`, `variants` (at least one, unique ids), `outcome`, `comparator` (with `kind`; both are detailed per claim type in §7.3), `minimum_worthwhile_effect`, `evidence_required` (with `q_value_max`, `effect_ci_excludes`, `min_independent_events`) and `registered_at`; `inspiration`, `supersedes` and `start` are optional. `start` is the first date of the dev window (default: the date of the outcome series' first daily bar). `effect_ci_excludes` must be 0 or more. `q_value_max` may not exceed the cap in `settings.yaml` (`verdicts.q_value_max`, 0.10); a family above it cannot be locked or run. Unknown keys are refused.
