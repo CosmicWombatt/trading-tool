@@ -1,6 +1,6 @@
 # Trading Tool — Architecture
 
-Status: v0.3.6, 2026-12-30 (Phase 3.1 range reclaim example in §7.2; Phase 2.4 signal interface in §6.1, state-filter p-value in §7.3, trials in §7.5, verdicts and walk-forward in §7.6, synthetic suite in §10; Phase 2.1 access boundaries, family checks and registry rules in §7; session bars, folding and source releases in §4.5 and §4.7; observations and release rules in §4.5; Phase 1b design calls in §4; v0.3 revised after external review of v0.2). Read with PRD.md. Phases 1–3 are specified in detail; later phases are outlined and will be refined when reached.
+Status: v0.3.7, 2026-12-30 (Phase 3.2 overlays, scenarios from signals and resolution in §5; Phase 3.1 range reclaim example in §7.2; Phase 2.4 signal interface in §6.1, state-filter p-value in §7.3, trials in §7.5, verdicts and walk-forward in §7.6, synthetic suite in §10; Phase 2.1 access boundaries, family checks and registry rules in §7; session bars, folding and source releases in §4.5 and §4.7; observations and release rules in §4.5; Phase 1b design calls in §4; v0.3 revised after external review of v0.2). Read with PRD.md. Phases 1–3 are specified in detail; later phases are outlined and will be refined when reached.
 
 ## 1. Overview
 
@@ -207,6 +207,18 @@ A refresh fetches, builds into `data/curated/_staging/<id>/`, runs quality check
 
 Native candles (1d, 1w, 1M), log or linear scale, overlays from signals and detectors, drawn anchors, and the data snapshot shown in the corner.
 
+**Signal overlays (Phase 3.2).** The chart offers one overlay per family variant whose outcome series and timeframe match the chart. An overlay is computed from the variant's registered signal, using only rows with `available_at` at or before the chart's cutoff. The cutoff is the as-of time or, in replay, the `available_at` of the last revealed bar if that is later. Overlay code reads levels the signal's output does not carry (the realised price, the cycle low's price) from the same inputs; it never changes a signal's output, because that would be a new version and a new trial.
+
+| Signal | Shows |
+| --- | --- |
+| `donalt.range_reclaim` | a marker on the reclaim bar; its `range_high` and `reclaim_bar_low` as levels from that bar to the family's `max_bars` |
+| `camel.cycle_low_window` | confirmed cycle lows; each window as a time band from the start of bar `window_from` to the end of bar `window_to`, counted from the issuing bar |
+| `check.realised_price_filter` | the realised price each weekly bar was compared with, as a line; shading for above and below |
+
+Future bar dates come from the series' calendar. Each overlay is labelled with its verdict and stage, or "unvalidated" when it has no `supported` verdict. The verdict used is the latest one of the most advanced stage (forward, confirm, dev), and it counts only if its run tested the variant's current definition (`trial_sha256`).
+
+**Holdout.** An overlay item is hidden when the bar it is drawn on is a holdout bar (§7.1) or its `available_at` falls in the holdout. For a cycle low this applies to both the low's own bar and its confirmation. Items issued before the holdout may extend into it. Hidden items are absent from the figure, the signal list and any count. They appear only when the family's confirmation is complete and the signal and params shown are those of a variant in its locked file. The filter lives in `access/`, so every caller gets it; an unreadable registry means hidden.
+
 ### 5.2 Scenario record (DuckDB `scenarios`, `scenario_branches`, `anchors`)
 
 | Field | Meaning |
@@ -219,12 +231,34 @@ Native candles (1d, 1w, 1M), log or linear scale, overlays from signals and dete
 | thesis | free text |
 | anchors | list of {anchor_id, type (`zone`, `level`, `trendline`, `point`, `window`), coordinates as (UTC time, price) pairs or time ranges, label} |
 | branches | primary plus alternates, each: label, invalidation (condition on close/high/low vs a price or anchor, timeframe), targets (price or anchor), expiry (UTC time) |
-| status | `open`, then per branch `invalidated`, `target_hit`, `expired` |
+| status | per branch `open`, then `invalidated`, `target_hit` or `expired`; the scenario is `open` until every branch has resolved, then `resolved` |
 | promoted_family | family id if promoted |
+
+A target or invalidation may refer to a level, point or zone, never to a window; a new scenario that does so is refused. All of a branch's targets must lie on the opposite side of the price from its invalidation, where the price is the last visible close and zones count by the edges in §7.3. An expiry chosen as a date is stored as the end of that UTC day (00:00 UTC on the next day), so a bar ending then counts.
+
+**Started from a signal (Phase 3.2).** The page lists the visible signals up to the chart's as-of time. Choosing one fills in the form; the owner can edit everything before saving. If the signal's expiry has passed, the as-of date moves back to the day the signal was issued, which makes the scenario practice (§5.3).
+
+| Signal | Drawings | Target | Invalidation | Expiry |
+| --- | --- | --- | --- | --- |
+| `donalt.range_reclaim` | both levels | `range_high` | daily low below `reclaim_bar_low` | end of weekly bar `max_bars` after the reclaim bar |
+| `camel.cycle_low_window` | the window; the last confirmed low as a level | typed by the owner | daily close below that low (typed by the owner if the low is hidden) | `confirm_within_bars` daily bars after the window ends |
+| `check.realised_price_filter` | the realised price the latest visible weekly bar was compared with, as a level | typed by the owner | weekly close back across it: below when the state is above, above when it is below | end of weekly bar `max_bars` after that bar |
+
+`method` is the signal's `name@version`. Table `scenario_signals` (scenario_id, family_id, variant_id, signal, params, signal_at) keeps what was shown, so replay does not depend on a family file that may change later.
 
 ### 5.3 Resolution and replay
 
-`tt scenarios resolve` evaluates open branches against bars after the scenario's `created_at` (PRD FR-C4) from the current snapshot, in `live` mode, and records outcome, resolving bar and snapshot id. Replay loads the scenario's own snapshot through `DataAccess` pinned to that snapshot id, shows only bars with `available_at <= as_of`, and reveals the next bar (in `bar_start` order) per step. Phase 1c replay runs in `live` mode; Phase 2.1 adds the dev-mode guard for replay. Elliott Wave counts and other discretionary calls are scenarios: the platform scores their invalidation and target outcomes against a base rate (§7.3) but does not count waves.
+**Resolution (Phase 3.2).** `tt scenarios resolve` evaluates every open branch, primary and alternate, against bars ending after the scenario's `created_at` (PRD FR-C4) from the current snapshot, in `live` mode through `outcome_bars`. The level and touch rules are those of the scenario record (§7.3), from shared code, so the two cannot disagree on a scenario that the record can score:
+
+- Practice scenarios are skipped: those whose own snapshot holds a bar of their series and timeframe with `available_at` after `as_of`, the same test the scenario record uses.
+- The first daily bar ending after `created_at` counts by its close only: at or beyond the target is a hit, beyond a high or low invalidation level is invalidated. An invalidation on the close needs a close of its own timeframe. The scenario record drops such a case as not enterable; resolution records it.
+- Later daily bars count by high and low. The nearest target decides and is touched when reached exactly; an invalidation needs a strict break. An invalidation on a high or low uses bars of its timeframe that start at or after that first close. One on a longer timeframe takes effect at that bar's `bar_end`.
+- Both on the same day is `invalidated`. Neither by the last daily bar ending at or before the expiry is `expired`, recorded once the snapshot holds a daily bar ending at or after the expiry.
+- A session missing from the calendar before the deciding bar, a level on a trendline, or a target on the wrong side of the invalidation (possible in scenarios saved before 3.2) leaves the branch open, with the reason printed.
+
+Results go in `scenario_resolutions` (scenario_id, branch_position, outcome, timeframe, bar_start, bar_end, price, snapshot_id, resolved_at; one row per branch), written in the same transaction as the branch status. A resolved branch is never evaluated again, so a second run changes nothing. The scenario's own status becomes `resolved` when no branch is open.
+
+**Replay.** Replay loads the scenario's own snapshot through `DataAccess` pinned to that snapshot id, shows only bars with `available_at <= as_of`, and reveals the next bar (in `bar_start` order) per step. Phase 1c replay runs in `live` mode; Phase 2.1 adds the dev-mode guard for replay. A scenario started from a signal also replays its overlay, recomputed on its own snapshot with the saved signal version and params, so newer data or an edited family file changes nothing. If the code no longer has that signal version, replay shows the bars and drawings and says the overlay is unavailable. Elliott Wave counts and other discretionary calls are scenarios: the platform scores their invalidation and target outcomes against a base rate (§7.3) but does not count waves.
 
 ### 5.4 Drawing persistence (Phase 1c spike)
 
@@ -234,7 +268,7 @@ Streamlit's Plotly chart returns selection events, not shapes drawn with Plotly'
 2. A minimal Streamlit custom component wrapping Plotly that returns `relayout` shape events.
 3. A custom component wrapping TradingView Lightweight Charts (Apache-2.0) with a simple drawing layer.
 
-The spike's acceptance test is in PRD §7 Phase 1c. Phase 1c chose option 1 (`docs/decisions/0004-chartbook-drawing.md`): a box selection plus an edit form becomes a zone or a level; code in `src/tt/chartbook/` (`replay.py`, `scenarios.py`, `chart.py`) and the page in `src/tt/dashboard/`.
+The spike's acceptance test is in PRD §7 Phase 1c. Phase 1c chose option 1 (`docs/decisions/0004-chartbook-drawing.md`): a box selection plus an edit form becomes a zone or a level (and, from Phase 3.2, a time window with editable dates); code in `src/tt/chartbook/` (`replay.py`, `scenarios.py`, `chart.py`) and the page in `src/tt/dashboard/`.
 
 ## 6. Signals and playbooks
 
@@ -300,7 +334,7 @@ Phase 1b ships `DataAccess` with `live` mode only, used by `tt data check` (qual
 
 Boundaries (Phase 2.1). `holdout.start` is 2022-01-01 00:00 UTC and the holdout ends at 2026-01-01 00:00 UTC (the end of `holdout.end`). A bar is a holdout bar if any part of `[bar_start, bar_end)` falls inside the holdout, so a weekly bar from 2021-12-27 to 2022-01-03 is a holdout bar. Reads (`bars`, `observations`) are cut by `available_at`: dev `< holdout.start`, confirm `< holdout end`, live unrestricted. Outcomes are read only through `outcome_bars(series_id, timeframe, after, until)`, which returns bars with `after < bar_end <= until` and raises `HoldoutError` instead of truncating: dev needs `until <= holdout.start`; confirm needs `until <=` the holdout end; live refuses any window holding a holdout bar unless `family_id` names a family whose confirmation is complete. `quality()` is live only, because its issue list names holdout dates and jumps.
 
-Confirm mode needs a `ConfirmGrant`, which only `tt confirm` issues through its private `_open_holdout` helper. `DataAccess` checks the grant against the registry: its holdout event exists, matches the grant id and the locked family's hash, and the family's confirmation is not yet complete; after `tt confirm` finishes, the grant no longer opens anything. The grant carries a random secret of which the registry stores only the hash, so it cannot be rebuilt from the database; a confirm run must cover the whole holdout and runs once per variant. Live mode's `family_id` is to be set by the engine from the family being evaluated, never chosen by a caller (Phase 4, when live evaluation arrives). `access_for(initiator, mode, ...)` is the entry point for callers that are not the owner: initiators `codex` and `ai` (MCP) get dev or live only. The holdout dates come from the repository's `config/settings.yaml`; no argument, environment variable or fixture overrides them.
+Confirm mode needs a `ConfirmGrant`, which only `tt confirm` issues through its private `_open_holdout` helper. `DataAccess` checks the grant against the registry: its holdout event exists, matches the grant id and the locked family's hash, and the family's confirmation is not yet complete; after `tt confirm` finishes, the grant no longer opens anything. The grant carries a random secret of which the registry stores only the hash, so it cannot be rebuilt from the database; a confirm run must cover the whole holdout and runs once per variant. Live mode's `family_id` is to be set by the engine from the family being evaluated, never chosen by a caller (Phase 4, when live evaluation arrives; from Phase 3.2 the overlay filter of §5.1 sets it from the family being shown). `access_for(initiator, mode, ...)` is the entry point for callers that are not the owner: initiators `codex` and `ai` (MCP) get dev or live only. The holdout dates come from the repository's `config/settings.yaml`; no argument, environment variable or fixture overrides them.
 
 Leak-path tests (Phase 2.1, `tests/access/test_leak_paths.py`): forward labels near both boundaries; chartbook replay in dev and scenario-resolution outcome reads in live; `tt run replay` of a dev run; registry reads of confirm results; project-API access as a notebook would use it; the access an MCP caller gets. 2.4 adds walk-forward splits (§7.6), and Phase 5 adds MCP tool calls.
 
@@ -423,7 +457,7 @@ One instrument, long/flat, target weights in [0, 1], daily fills. Code: `engine/
 | `trades` | attempt_id, decision_at, fill_series, fill_bar_end, fill_price, price_type, weight_before, weight_after, traded, cost_bps, synthetic_fill, first_return |
 | `verdicts` | family_id, variant_id, stage (`dev`/`confirm`/`forward`), verdict, p_value, q_value, n_tests (size of the correction pool), effect, ci_low, ci_high, n_independent, deflated_sharpe, attempt_id, decided_at |
 | `forward_record` | rule (signal@version + params), recorded_at, state, snapshot_id |
-| `scenarios`, `scenario_branches`, `anchors`, `scenario_resolutions` | §5.2 |
+| `scenarios`, `scenario_branches`, `anchors`, `scenario_signals`, `scenario_resolutions` | §5.2, §5.3 |
 | `holdout_events` | family_id (unique), grant_id, secret_sha256, opened_at, attempt_ids |
 
 `run_key = sha256(canonical JSON of {family_id, family_sha256, variant_id, mode, start, end, git_commit, snapshot_id, config_hash, seed})`. `config_hash` is the SHA-256 of `config/settings.yaml` and `config/instruments.yaml`; `seed` comes from `settings.yaml`. Every attempt is a row, written as `running` before the work starts and updated to `ok` or `error`, so a crash leaves a visible row; failures and repeats with the same `run_key` are all kept. A trial is counted at the first `ok` attempt, in any mode, of each distinct (family, variant, `trial_sha256`). `trial_sha256` is the SHA-256 of the canonical JSON of what is tested: claim type, instrument, timeframe, signal, the variant's parameters, outcome, comparator and `start`. Changing any of these in an unlocked family and running it again is a new trial, so tuning before the lock is counted. Changing costs, execution delay or seed is not a new trial (owner, 2026-12-30), nor is changing the question or the evidence thresholds. A dev run always covers the whole dev window: from the family's `start` (or the first daily outcome bar of the run's snapshot) to the day before `holdout.start`, on the live snapshot and with the seed from `settings.yaml`. Any other window, seed or snapshot is refused, so no result can come from a hand-picked period; only a replay uses an older snapshot, and it must keep everything the original run used. A run whose metrics are unusable (not finite, a p-value outside 0 to 1, an effect with a one-sided or reversed interval, a case count that is not a whole number from 0 to 2^31 − 1, a repeated primary metric) is recorded as an error. Mapping keys in a family file must be text. Runs from a dirty working tree are recorded but cannot produce a verdict; a verdict also needs an `ok` attempt whose mode matches its stage.
@@ -472,7 +506,7 @@ A variant whose run failed gets no verdict; it is reported as an error.
 | `tt data status` | live snapshot id, age, stale flag, last failure |
 | `tt data check` | quality and cross-check report |
 | `tt dashboard` | open the dashboard |
-| `tt scenarios resolve` | resolve open scenarios against new bars |
+| `tt scenarios resolve` | resolve open scenarios against new bars; practice scenarios are skipped |
 | `tt dev run F0003` | run a family in dev mode |
 | `tt run replay <attempt_id>` | re-run a logged dev run and check its metrics and trades match |
 | `tt families lock F0003` | freeze a family before confirmation |
