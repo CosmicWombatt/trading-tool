@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from tt.calendar import cftc_available_at, fred_available_at, nth_business_day_after
+from tt.calendar import cftc_available_at, fred_available_at, nth_bar_after, nth_business_day_after
 from tt.config import Backfill, Config, Override, Releases, load_config
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -215,3 +215,83 @@ def test_fred_uses_configured_release_time(releases: Releases, vintage: str, exp
     available_at = fred_available_at(series_id, date.fromisoformat(vintage), configured)
     assert available_at == datetime.fromisoformat(expected).replace(tzinfo=UTC)
     assert available_at.tzinfo is UTC
+
+
+@pytest.mark.parametrize(
+    ("instrument", "series_id", "timeframe", "label", "n", "start", "end"),
+    [
+        ("BTC", "BTC.spot.bitstamp", "1d", "2021-04-16", 17, "2021-05-03", "2021-05-04"),
+        ("BTC", "BTC.spot.bitstamp", "1w", "2021-09-27", 3, "2021-10-18", "2021-10-25"),
+        (
+            "XAU",
+            "XAU.tradable.GLD",
+            "1w",
+            "2021-03-22",
+            1,
+            "2021-03-29 13:30",
+            "2021-04-01 20:00",
+        ),
+        (
+            "XAU",
+            "XAU.tradable.GLD",
+            "1d",
+            "2021-04-01",
+            1,
+            "2021-04-05 13:30",
+            "2021-04-05 20:00",
+        ),
+    ],
+)
+def test_nth_bar_after(
+    release_config: Config,
+    instrument: str,
+    series_id: str,
+    timeframe: str,
+    label: str,
+    n: int,
+    start: str,
+    end: str,
+) -> None:
+    series = release_config.instruments[instrument].series[series_id]
+    assert nth_bar_after(
+        date.fromisoformat(label),
+        n,
+        timeframe,
+        series.session,
+        release_config.bar_calendar(series.calendar),
+    ) == (
+        datetime.fromisoformat(start).replace(tzinfo=UTC),
+        datetime.fromisoformat(end).replace(tzinfo=UTC),
+    )
+
+
+@pytest.mark.parametrize(("n", "timeframe"), [(0, "1d"), (1, "1M")])
+def test_nth_bar_rejects_unsupported_input(release_config: Config, n: int, timeframe: str) -> None:
+    series = release_config.instruments["BTC"].series["BTC.spot.bitstamp"]
+    with pytest.raises(ValueError):
+        nth_bar_after(
+            date(2021, 4, 16),
+            n,
+            timeframe,
+            series.session,
+            release_config.bar_calendar(series.calendar),
+        )
+
+
+def test_nth_week_skips_a_week_with_no_sessions(release_config: Config) -> None:
+    series = release_config.instruments["XAU"].series["XAU.tradable.GLD"]
+    calendar = release_config.bar_calendar(series.calendar)
+    closed = frozenset(date(2021, 3, day) for day in range(22, 27))
+    calendar = replace(calendar, holidays=calendar.holidays | closed)
+    assert nth_bar_after(date(2021, 3, 15), 1, "1w", series.session, calendar) == (
+        datetime(2021, 3, 29, 13, 30, tzinfo=UTC),
+        datetime(2021, 4, 1, 20, tzinfo=UTC),
+    )
+    with pytest.raises(ValueError, match="2021-03-29"):
+        nth_bar_after(
+            date(2021, 3, 15),
+            1,
+            "1w",
+            series.session,
+            replace(calendar, through=date(2021, 3, 28)),
+        )

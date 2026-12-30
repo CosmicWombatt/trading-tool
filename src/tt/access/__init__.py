@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, time, timedelta
 from hashlib import sha256
 from itertools import pairwise
@@ -130,6 +130,10 @@ class DataAccess:
         return self._snapshot_id
 
     @property
+    def data_root(self) -> Path:
+        return self._db_path.parent
+
+    @property
     def holdout(self) -> tuple[datetime, datetime]:
         """Return the holdout's inclusive start and exclusive end in UTC."""
         settings = self._settings or load_holdout_settings()
@@ -147,6 +151,60 @@ class DataAccess:
             cutoff = start if self._mode == "dev" else end
             bars = bars.filter((pl.col("available_at") < cutoff) & (pl.col("bar_end") <= cutoff))
         return bars.collect()
+
+    def hide_holdout(
+        self,
+        items: pl.DataFrame,
+        *,
+        signal: str,
+        params: Mapping[object, object],
+        series_id: str,
+        timeframe: str,
+    ) -> pl.DataFrame:
+        """Keep overlay items visible to this mode and locked family variant."""
+        start, end = self.holdout
+        overlaps = (pl.col("bar_start") < end) & (pl.col("bar_end") > start)
+        released_in_holdout = pl.col("available_at").is_between(start, end, closed="left")
+        visible = items.filter(~(overlaps | released_in_holdout))
+        if visible.height != items.height and self._overlay_is_confirmed(
+            signal, params, series_id, timeframe
+        ):
+            return items
+        return visible
+
+    def _overlay_is_confirmed(
+        self, signal: str, params: Mapping[object, object], series_id: str, timeframe: str
+    ) -> bool:
+        family_id = self._family_id
+        if self._mode != "live" or family_id is None:
+            return False
+
+        from tt.registry.families import FamilyError, _parse_locked_family
+
+        try:
+            if not self._db_path.is_file():
+                return False
+            with _connect(self._db_path, read_only=True) as connection:
+                row = connection.execute(
+                    "SELECT yaml, sha256 FROM families "
+                    "WHERE family_id = ? AND confirmed_at IS NOT NULL",
+                    [family_id],
+                ).fetchone()
+            if row is None:
+                return False
+            contents, locked_hash = row
+            if sha256(contents.encode("utf-8")).hexdigest() != locked_hash:
+                return False
+            family = _parse_locked_family(family_id, contents)
+        except (duckdb.Error, OSError, FamilyError, RecursionError):
+            return False
+
+        return (
+            family.signal == signal
+            and family.timeframe == timeframe
+            and family.outcome["series"] == series_id
+            and any(variant.params == params for variant in family.variants)
+        )
 
     def outcome_bars(
         self, series_id: str, timeframe: str, after: datetime, until: datetime

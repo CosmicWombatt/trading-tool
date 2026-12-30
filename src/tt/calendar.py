@@ -3,7 +3,7 @@
 from collections.abc import Set
 from datetime import UTC, date, datetime, time, timedelta
 
-from tt.config import Config, Releases, Session
+from tt.config import BarCalendar, Config, Releases, Session
 
 ONE_DAY = timedelta(days=1)
 # Vendors may stamp a bar after its close (Yahoo: the newest ASX bar at 16:25).
@@ -51,6 +51,35 @@ def check_coverage(day: date, calendar_from: date | None, through: date | None) 
         raise ValueError(f"{day} is before calendar coverage from {calendar_from}")
     if through is not None and day > through:
         raise ValueError(f"{day} is after calendar coverage through {through}")
+
+
+def nth_bar_after(
+    label_date: date, n: int, timeframe: str, session: Session, calendar: BarCalendar
+) -> tuple[datetime, datetime]:
+    """Return the scheduled bounds of the nth daily or weekly bar after the given label."""
+    if n < 1:
+        raise ValueError("n must be at least 1")
+    if timeframe not in ("1d", "1w"):
+        raise ValueError("timeframe must be 1d or 1w")
+    if not calendar.weekdays:
+        raise ValueError("calendar has no trading weekdays")
+    check_coverage(label_date, calendar.first, calendar.through)
+    days_per_bar = 1 if timeframe == "1d" else 7
+    label = label_date
+    while True:
+        label += days_per_bar * ONE_DAY
+        sessions = []
+        for offset in range(days_per_bar):
+            day = label + offset * ONE_DAY
+            check_coverage(day, calendar.first, calendar.through)
+            if calendar.expects(day):
+                sessions.append(day)
+        if sessions:
+            n -= 1
+            if n == 0:
+                return session_bounds(sessions[0], session)[0], session_bounds(
+                    sessions[-1], session
+                )[1]
 
 
 def nth_business_day_after(
