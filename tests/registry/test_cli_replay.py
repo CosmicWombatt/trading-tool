@@ -6,7 +6,7 @@ from typer.testing import CliRunner
 
 from tt import cli
 from tt.registry import Registry
-from tt.registry.runs import RUNNERS, Metric, Runner, execute
+from tt.registry.runs import RUNNERS, Metric, Runner, RunOutput, execute
 
 
 def test_cli_replay(
@@ -41,12 +41,14 @@ def test_cli_replay(
     replay_id, initiator, started_at = rows
     assert (
         result.output.strip()
-        == f"Replayed {original.attempt_id} as {replay_id}: identical (2 metrics)"
+        == f"Replayed {original.attempt_id} as {replay_id}: identical (2 metrics, 0 trades)"
     )
     assert (initiator, started_at) == ("owner", timestamp)
 
-    def changed(*args) -> list[Metric]:
-        return [Metric("BTC.spot.test", "n_bars", 1.0), Metric("BTC.spot.test", "draw", -1.0)]
+    def changed(*args) -> RunOutput:
+        return RunOutput(
+            [Metric("BTC.spot.test", "n_bars", 1.0), Metric("BTC.spot.test", "draw", -1.0)]
+        )
 
     monkeypatch.setitem(RUNNERS, "event", changed)
     result = cli_runner.invoke(cli.app, args)

@@ -10,7 +10,15 @@ from tt.registry import Registry
 from tt.registry import confirm as confirmation
 from tt.registry.confirm import ConfirmError, ConfirmGrant, _open_holdout
 from tt.registry.families import family_sha256, lock_family
-from tt.registry.runs import RUNNERS, Attempt, Metric, Runner, VerdictError, write_verdict
+from tt.registry.runs import (
+    RUNNERS,
+    Attempt,
+    Metric,
+    Runner,
+    RunOutput,
+    VerdictError,
+    write_verdict,
+)
 
 NOW = datetime(2026, 12, 10, tzinfo=UTC)
 
@@ -80,7 +88,7 @@ def test_preflight_refuses_unready_families(
         untracked.unlink()
     elif problem == "failed attempt":
 
-        def fail(*args: object) -> list[Metric]:
+        def fail(*args: object) -> RunOutput:
             raise RuntimeError("dev error")
 
         assert dev_attempt("v2", runner=fail).status == "error"
@@ -163,7 +171,7 @@ def test_variant_error_is_recorded_and_confirmation_is_final(
 ) -> None:
     observed_events = []
 
-    def fail_second(*args) -> list[Metric]:
+    def fail_second(*args) -> RunOutput:
         observed_events.append(holdout_events(registry))
         if args[2].id == "v2":
             raise RuntimeError("v2 failed")
@@ -191,7 +199,7 @@ def test_error_before_execute_creates_a_confirm_attempt(
     digest = family_sha256(family_file)
     seen = []
 
-    def edit_after_running(*args) -> list[Metric]:
+    def edit_after_running(*args) -> RunOutput:
         seen.append(args[2].id)
         metrics = count_runner(*args)
         family_file.write_bytes(family_file.read_bytes() + b"\n# changed during confirmation\n")
@@ -240,7 +248,7 @@ def test_error_before_execute_creates_a_confirm_attempt(
 def test_interruption_is_recorded_once_and_reraised(
     registry: Registry, run_repo: Path, ready: list[Attempt], count_runner: Runner
 ) -> None:
-    def interrupt_second(*args) -> list[Metric]:
+    def interrupt_second(*args) -> RunOutput:
         if args[2].id == "v2":
             raise KeyboardInterrupt("interrupted")
         return count_runner(*args)
@@ -344,10 +352,10 @@ def test_confirm_grant_cannot_open_access_after_completion(
 def test_runner_can_read_holdout_during_confirmation(
     registry: Registry, run_repo: Path, ready: list[Attempt]
 ) -> None:
-    def read(access: DataAccess, *args: object) -> list[Metric]:
+    def read(access: DataAccess, *args: object) -> RunOutput:
         start, end = access.holdout
         bars = access.outcome_bars("BTC.spot.test", "1d", start, end)
-        return [Metric("BTC.spot.test", "outcome_bars", float(bars.height))]
+        return RunOutput([Metric("BTC.spot.test", "outcome_bars", float(bars.height))])
 
     result = confirmation.confirm(
         registry, run_repo, run_repo / "data", "F0003", "F0003", now=now, runner=read

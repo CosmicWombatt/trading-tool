@@ -152,7 +152,7 @@ def confirm_family(family_id: str) -> None:
 
 @run.command("replay")
 def replay_run(attempt_id: str) -> None:
-    """Run a recorded dev attempt again and compare its metrics."""
+    """Run a recorded dev attempt again and compare its metrics and trades."""
     root = _repo_root()
     data_root = root / "data"
     try:
@@ -170,7 +170,9 @@ def replay_run(attempt_id: str) -> None:
 
     label = f"Replayed {result.original_id} as {result.attempt.attempt_id}"
     if result.identical:
-        typer.echo(f"{label}: identical ({len(result.attempt.metrics)} metrics)")
+        attempt = result.attempt
+        counts = f"{len(attempt.metrics)} metrics, {len(attempt.trades)} trades"
+        typer.echo(f"{label}: identical ({counts})")
     else:
         typer.echo(f"{label}: differs")
         for difference in result.differences:

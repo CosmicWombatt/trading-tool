@@ -101,7 +101,7 @@ instruments:
       BTC.spot.bitstamp:   { type: spot, source: bitstamp, price: close, ccy: USD }
       BTC.spot.coinbase:   { type: spot, source: coinbase, price: close, ccy: USD }
     cross_check: [[BTC.spot.bitstamp, BTC.spot.coinbase]]
-    fill_series: BTC.spot.coinbase
+    fill_series: BTC.spot.bitstamp
   XAU:
     calendar: metals          # closed weekends and listed holidays
     native_bars: { daily: "vendor close, recorded as UTC timestamp", weekly: "Friday close" }
@@ -317,7 +317,7 @@ registered_at: 2026-12-10
 
 `tt families lock F0003` stores the file's SHA-256 (of its exact bytes) in the registry. Nothing can stop a file being edited on disk, so every command that uses a family (dev runs, replay, confirm) compares the file with its lock and refuses a locked family whose file changed: a change is a new family. Required fields: `id` (`F` and four digits, matching the file name prefix), `question`, `claim_type` (one of §7.3), `instrument`, `timeframe`, `signal`, `variants` (at least one, unique ids), `outcome`, `comparator` (with `kind`), `minimum_worthwhile_effect`, `evidence_required` (with `q_value_max`, `effect_ci_excludes`, `min_independent_events`) and `registered_at`; `inspiration` and `supersedes` are optional. Unknown keys are refused.
 
-`tt confirm F0003` checks, before anything touches the holdout: the family is locked and its file unchanged; no family linked to it through `supersedes` (in either direction) has opened the holdout; the working tree is clean; an engine exists for its claim type; and every variant has a successful dev run from a clean tree on the current file. It then asks the owner to type the family id, records a holdout event (one per family, ever), runs every variant once in confirm mode, and marks the family confirmed. The holdout counts as used once the event is recorded: a variant that fails is recorded as an error and the confirmation is still final; if the command dies part way, running it again finishes the confirmation without running anything (owner, 2026-12-09). It reports saved attempts and identifies any variants that did not run. A family that declares `supersedes: F0003` can only earn `forward` evidence.
+`tt confirm F0003` checks, before anything touches the holdout: the family is locked and its file unchanged; no family linked to it through `supersedes` (in either direction) has opened the holdout; the working tree is clean; an engine exists for its claim type; and every variant has a successful dev run from a clean tree on the current file and the current `config_hash`, so costs, delay or fill series cannot change between dev and confirm; a replay does not count, because it keeps the original seed and snapshot. It then asks the owner to type the family id, records a holdout event (one per family, ever), runs every variant once in confirm mode, and marks the family confirmed. The holdout counts as used once the event is recorded: a variant that fails is recorded as an error and the confirmation is still final; if the command dies part way, running it again finishes the confirmation without running anything (owner, 2026-12-09). It reports saved attempts and identifies any variants that did not run. A family that declares `supersedes: F0003` can only earn `forward` evidence.
 
 ### 7.3 Claim types and comparators
 
@@ -333,7 +333,14 @@ A verdict is `supported` when the family's pre-registered evidence is met (FDR q
 
 ### 7.4 Simulator and fills
 
-Long/flat, weights in [0, 1]. A decision happens at the signal's `available_at`. The fill is the first close of the instrument's `fill_series` with `bar_end` after the decision time plus `settings.execution_delay` (default 0), i.e. the next native close. Each trade records: decision time, fill series, fill `bar_end`, fill price type, cost charged, and the first return earned (fill close to next close). Costs per fill series (bps per side) with 2x and 3x stress runs. Index or spot fills where no tradable series exists are flagged `synthetic_fill`.
+One instrument, long/flat, target weights in [0, 1], daily fills. Code: `engine/fills.py` (fill rule) and `engine/simulator.py` (accounting). Prices are read only through `DataAccess.outcome_bars`, so the holdout guard applies.
+
+- **Window.** A simulation covers `(start, until]` in UTC and begins in cash with equity 1. The latest decision at or before `start` is treated as a decision made at `start` (its trade records `start` as the decision time); earlier ones are superseded. Decisions at or after `until` are ignored.
+- **Fill.** A decision happens at the signal's `available_at`. It fills at the first daily close of the fill series with `bar_end` strictly after the decision time plus `settings.execution_delay_minutes`. If the first such close is more than 7 days after that time the run fails (missing data). A decision with no close left at or before `until` is not traded, and the run reports one unfilled trade if the last such decision would have changed the target; the 7-day rule applies only when a later close exists in the window or the window extends more than 7 days past the eligible time.
+- **Trades.** When several decisions share a fill, the last wins. A trade happens only when the target weight differs from the target in force; between trades the position drifts with price and is not rebalanced. Cash earns nothing. A close that is missing, not finite or not above 0 fails the run.
+- **Costs.** With equity E, held value H, target w and cost rate c at a fill: cost = c × |w × E − H|; equity becomes E' = E − cost; the held value becomes w × E'. An open position is valued at the last close with no exit cost. Costs per side are `settings.costs_bps` per series; each simulation runs at every `settings.cost_stress` multiple, and at 0 for gross returns.
+- **Trade record.** Decision time, fill series, fill `bar_end`, fill price, price type, weight before and after (targets), `traded` (the signed share of equity bought or sold, (w × E − H) / E, which can differ in sign from the change in target because the position drifts), `cost_bps` (the rate at 1x, not the amount), `synthetic_fill`, and the first return earned: weight after × (next close / fill close − 1), null when there is no next close in the window.
+- **Price types.** A fill is real when the series type is `tradable`, or `spot` with price `last_trade` (an exchange's own trades, i.e. BTC). Other `spot` and `benchmark` fills are flagged `synthetic_fill`. `futures` and `monthly_context` are refused.
 
 ### 7.5 Registry (DuckDB)
 
@@ -343,7 +350,7 @@ Long/flat, weights in [0, 1]. A decision happens at the signal's `available_at`.
 | `runs` | attempt_id (ULID), run_key, family_id, family_sha256, variant_id, mode, start, end, git_commit, git_dirty, snapshot_id, config_hash, seed, initiator (`owner`/`codex`/`ai`), status (`running`/`ok`/`error`), error, replay_of, started_at, finished_at |
 | `trials` | family_id, variant_id, params_sha256, first_attempt_id (each distinct variant evaluated counts once) |
 | `metrics` | attempt_id, series, metric, value, ci_low, ci_high |
-| `trades` | attempt_id, decision_at, fill_series, fill_bar_end, price_type, cost_bps, first_return |
+| `trades` | attempt_id, decision_at, fill_series, fill_bar_end, fill_price, price_type, weight_before, weight_after, traded, cost_bps, synthetic_fill, first_return |
 | `verdicts` | family_id, variant_id, stage (`dev`/`confirm`/`forward`), verdict, q_value, effect, ci_low, ci_high, n_independent, attempt_id |
 | `forward_record` | rule (signal@version + params), recorded_at, state, snapshot_id |
 | `scenarios`, `scenario_branches`, `anchors`, `scenario_resolutions` | §5.2 |
@@ -351,7 +358,7 @@ Long/flat, weights in [0, 1]. A decision happens at the signal's `available_at`.
 
 `run_key = sha256(canonical JSON of {family_id, family_sha256, variant_id, mode, start, end, git_commit, snapshot_id, config_hash, seed})`. `config_hash` is the SHA-256 of `config/settings.yaml` and `config/instruments.yaml`; `seed` comes from `settings.yaml`. Every attempt is a row, written as `running` before the work starts and updated to `ok` or `error`, so a crash leaves a visible row; failures and repeats with the same `run_key` are all kept. A trial is counted at the first `ok` attempt, in any mode, of each distinct (family, variant, parameters): changing an unlocked variant's parameters and running it again is a new trial, so tuning before the lock is counted (Claude, 2026-12-09; may be revisited in 2.4). Dev runs must end before `holdout.start`. Runs from a dirty working tree are recorded but cannot produce a verdict; a verdict also needs an `ok` attempt whose mode matches its stage.
 
-`tt run replay <attempt_id>` re-executes a dev run in dev mode as a new attempt (`replay_of` set), refuses if the family file no longer matches the run's hash, and reports whether every metric is identical (exit code 1 if not). Confirm runs are not replayed: their recorded metrics are the final record (Claude, 2026-12-09; may be revisited in 2.4).
+`tt run replay <attempt_id>` re-executes a dev run in dev mode as a new attempt (`replay_of` set), refuses if the family file no longer matches the run's hash, and reports whether every metric and trade is identical (exit code 1 if not). Confirm runs are not replayed: their recorded metrics are the final record (Claude, 2026-12-09; may be revisited in 2.4).
 
 Registry reads take a mode. Dev reads return only dev runs (with their metrics, trades and trials) and dev-stage verdicts. Live reads add live runs, and confirm runs and confirm-stage verdicts only for families whose confirmation is complete (owner, 2026-12-09).
 
@@ -373,7 +380,7 @@ Registry reads take a mode. Dev reads return only dev runs (with their metrics, 
 | `tt dashboard` | open the dashboard |
 | `tt scenarios resolve` | resolve open scenarios against new bars |
 | `tt dev run F0003` | run a family in dev mode |
-| `tt run replay <attempt_id>` | re-run a logged dev run and check its metrics match |
+| `tt run replay <attempt_id>` | re-run a logged dev run and check its metrics and trades match |
 | `tt families lock F0003` | freeze a family before confirmation |
 | `tt confirm F0003` | owner-only, one-time holdout confirmation |
 | `tt alerts check` | evaluate live rules, send ntfy if needed |

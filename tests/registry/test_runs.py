@@ -17,6 +17,7 @@ from tt.registry.runs import (
     Metric,
     ReplayError,
     Runner,
+    RunOutput,
     VerdictError,
     config_hash,
     execute,
@@ -49,7 +50,7 @@ def evaluate(registry: Registry, run_repo: Path, count_runner: Runner) -> Callab
     return run
 
 
-def boom(*args) -> list[Metric]:
+def boom(*args) -> RunOutput:
     raise RuntimeError("boom")
 
 
@@ -124,17 +125,17 @@ def test_trials_count_distinct_parameters(
 def test_execute_failures(
     registry: Registry, evaluate: Callable[..., Attempt], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def holdout(access, *args) -> list[Metric]:
+    def holdout(access, *args) -> RunOutput:
         access.outcome_bars(
             "BTC.spot.test",
             "1d",
             datetime.fromisoformat("2021-12-30T00:00Z"),
             datetime.fromisoformat("2022-01-02T00:00Z"),
         )
-        return []
+        return RunOutput([])
 
-    def duplicate(*args) -> list[Metric]:
-        return [Metric("BTC.spot.test", "n_bars", value) for value in (1.0, 2.0)]
+    def duplicate(*args) -> RunOutput:
+        return RunOutput([Metric("BTC.spot.test", "n_bars", value) for value in (1.0, 2.0)])
 
     monkeypatch.delitem(RUNNERS, "event", raising=False)
     for runner, snapshot_id, message in (
@@ -166,7 +167,7 @@ def test_execute_failures(
 
 
 def test_interrupt_is_recorded(registry: Registry, evaluate: Callable[..., Attempt]) -> None:
-    def interrupted(*args) -> list[Metric]:
+    def interrupted(*args) -> RunOutput:
         with registry._connection() as conn:
             assert conn.execute("SELECT status, finished_at FROM runs").fetchall() == [
                 ("running", None)
@@ -330,7 +331,7 @@ def test_replay_pins_snapshot_and_seed(
 ) -> None:
     first = evaluate()
 
-    def checked_runner(*args) -> list[Metric]:
+    def checked_runner(*args) -> RunOutput:
         assert args[0].mode == "dev"
         assert args[0].snapshot_id == "S1"
         assert args[-1] == 20261209
@@ -373,8 +374,8 @@ def test_replay_compares_metric_keys_values_and_intervals(
 ) -> None:
     draws = iter((1.0, 2.0))
 
-    def drifting(*args) -> list[Metric]:
-        return [Metric("BTC.spot.test", "draw", next(draws), float("nan"))]
+    def drifting(*args) -> RunOutput:
+        return RunOutput([Metric("BTC.spot.test", "draw", next(draws), float("nan"))])
 
     first = evaluate(runner=drifting)
 
@@ -392,15 +393,19 @@ def test_replay_compares_metric_keys_values_and_intervals(
     result = rerun(drifting)
     assert result.identical is False
     assert len(result.differences) == 1 and "draw" in result.differences[0]
-    assert rerun(lambda *args: [Metric("BTC.spot.test", "draw", 1.0, float("nan"))]).identical
-    changed_ci = rerun(lambda *args: [Metric("BTC.spot.test", "draw", 1.0)])
+    assert rerun(
+        lambda *args: RunOutput([Metric("BTC.spot.test", "draw", 1.0, float("nan"))])
+    ).identical
+    changed_ci = rerun(lambda *args: RunOutput([Metric("BTC.spot.test", "draw", 1.0)]))
     assert not changed_ci.identical and "draw" in changed_ci.differences[0]
-    assert not rerun(lambda *args: []).identical
+    assert not rerun(lambda *args: RunOutput([])).identical
     assert not rerun(
-        lambda *args: [
-            Metric("BTC.spot.test", "draw", 1.0, float("nan")),
-            Metric("X", "extra", 0.0),
-        ]
+        lambda *args: RunOutput(
+            [
+                Metric("BTC.spot.test", "draw", 1.0, float("nan")),
+                Metric("X", "extra", 0.0),
+            ]
+        )
     ).identical
 
 

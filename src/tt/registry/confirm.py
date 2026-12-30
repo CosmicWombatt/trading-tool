@@ -32,6 +32,7 @@ from tt.registry.runs import (
     Runner,
     _record_confirm_error,
     _stored_confirm_attempts,
+    config_hash,
     execute,
     git_state,
     new_attempt_id,
@@ -147,24 +148,34 @@ def preflight(registry: Registry, repo_root: Path, family_id: str) -> Family:
     except NoEngineError as error:
         raise ConfirmError(str(error)) from error
 
+    try:
+        current_config = config_hash(repo_root)
+    except OSError as error:
+        raise ConfirmError("Could not read the current settings and instruments") from error
     with registry._connection() as conn:
-        ready = {
-            variant_id
-            for (variant_id,) in conn.execute(
+        matching_config: dict[str, bool] = dict(
+            conn.execute(
                 """
-                SELECT DISTINCT variant_id FROM runs
+                SELECT variant_id, bool_or(config_hash = ?) FROM runs
                 WHERE family_id = ? AND family_sha256 = ? AND mode = 'dev'
-                    AND status = 'ok' AND NOT git_dirty
+                    AND status = 'ok' AND NOT git_dirty AND replay_of IS NULL
+                GROUP BY variant_id
                 """,
-                [family_id, digest],
+                [current_config, family_id, digest],
             ).fetchall()
-        }
-    missing = [variant.id for variant in family.variants if variant.id not in ready]
+        )
+    missing = [variant.id for variant in family.variants if variant.id not in matching_config]
+    stale = [variant.id for variant in family.variants if matching_config.get(variant.id) is False]
+    problems = []
     if missing:
-        raise ConfirmError(
+        problems.append(
             "Variants need a clean, successful dev run on the current family file: "
             + ", ".join(missing)
         )
+    if stale:
+        problems.append("The settings changed. Rerun variants " + ", ".join(stale) + " in dev")
+    if problems:
+        raise ConfirmError(". ".join(problems))
     return family
 
 

@@ -4,3 +4,14 @@ holdout:
   end: 2025-12-31
 stale_after_hours: 36
 seed: 20261209
+# Simulated trades (ARCHITECTURE.md §7.4). Costs are basis points per side (fee plus spread):
+# starting assumptions accepted by the owner 2026-12-30, not measured fees.
+execution_delay_minutes: 0
+cost_stress: [1, 2, 3]
+costs_bps:
+  BTC.spot.bitstamp: 25
+  BTC.spot.coinbase: 25
+  XAU.tradable.GLD: 5
+  XAU.tradable.IAU: 5
+  XAG.tradable.SLV: 5
+  ASX200.tradable.STW: 10

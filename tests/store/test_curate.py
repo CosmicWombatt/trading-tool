@@ -459,6 +459,10 @@ def market_config(tmp_path: Path) -> Config:
     content = yaml.safe_load(path.read_text(encoding="utf-8"))
     content["instruments"] = instruments
     path.write_text(yaml.safe_dump(content), encoding="utf-8")
+    path = directory / "settings.yaml"
+    content = yaml.safe_load(path.read_text(encoding="utf-8"))
+    content["costs_bps"] = dict.fromkeys(series, 0)
+    path.write_text(yaml.safe_dump(content), encoding="utf-8")
     return load_config(tmp_path)
 
 

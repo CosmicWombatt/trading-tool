@@ -159,7 +159,8 @@ def test_registry_schema_coexists_with_scenario_store(tmp_path: Path) -> None:
         "trials": "family_id variant_id params_sha256 first_attempt_id",
         "metrics": "attempt_id series metric value ci_low ci_high",
         "trades": (
-            "attempt_id decision_at fill_series fill_bar_end price_type cost_bps first_return"
+            "attempt_id decision_at fill_series fill_bar_end fill_price price_type weight_before "
+            "weight_after traded cost_bps synthetic_fill first_return"
         ),
         "verdicts": (
             "family_id variant_id stage verdict q_value effect ci_low ci_high n_independent "
@@ -176,3 +177,7 @@ def test_registry_schema_coexists_with_scenario_store(tmp_path: Path) -> None:
                 [table],
             ).fetchall()
             assert [column for (column,) in rows] == columns.split(), table
+        assert connection.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_name = 'trades' AND is_nullable = 'YES'"
+        ).fetchall() == [("first_return",)]
