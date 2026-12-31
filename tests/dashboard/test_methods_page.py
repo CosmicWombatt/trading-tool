@@ -1,12 +1,13 @@
+from __future__ import annotations
+
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import duckdb
 import polars as pl
 import pytest
-import streamlit as st
 from chartbook.test_overlays import (
     bars,
     check_inputs,
@@ -15,8 +16,6 @@ from chartbook.test_overlays import (
     utc,
 )
 from chartbook.test_overlays import publish as publish_overlay
-from streamlit.testing.v1 import AppTest
-from streamlit.testing.v1.element_tree import Dataframe, Header, Subheader
 from test_chartbook_page import (
     AS_OF,
     SERIES,
@@ -41,11 +40,14 @@ from tt.chartbook.scenarios import (
     ScenarioStore,
     Target,
 )
-from tt.dashboard import chartbook
 from tt.registry import Registry
 from tt.registry.families import family_path, family_sha256, load_family, lock_family
 from tt.store import snapshot
 from tt.store.manifest import Manifest
+
+# Importing Streamlit changes Plotly's global theme, so tests import it only when they run.
+if TYPE_CHECKING:
+    from streamlit.testing.v1 import AppTest
 
 NOW = utc("2026-12-31")
 DAY = timedelta(days=1)
@@ -62,6 +64,8 @@ def add_inputs(repo: Path, sid: str) -> None:
 @pytest.fixture(autouse=True)
 def methods_clock(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     add_inputs(repo, "snapA")
+    from tt.dashboard import chartbook
+
     monkeypatch.setattr(chartbook, "now", lambda: NOW)
 
 
@@ -109,6 +113,8 @@ def choose_methods(page: AppTest) -> AppTest:
 
 
 def evidence(page: AppTest) -> dict[str, dict[str, list[dict[str, str]]]]:
+    from streamlit.testing.v1.element_tree import Dataframe, Header, Subheader
+
     sections: dict[str, dict[str, list[dict[str, str]]]] = {}
     section = family = ""
     for item in page.main:
@@ -337,6 +343,8 @@ def test_open_older_scenario_in_replay(store: ScenarioStore) -> None:
 def test_layout_and_log_scale_across_views(
     store: ScenarioStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    import streamlit as st
+
     save_replay_scenario(store)
     layouts: list[str] = []
     set_page_config = st.set_page_config
