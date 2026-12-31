@@ -17,7 +17,7 @@ Status: Phase 4.1 (monitoring) built on the Phase 2 validation engine (milestone
 | `tt data rebuild` | rebuild the snapshot from downloaded files, without the internet |
 | `tt dashboard` | open the chartbook at http://localhost:8501: draw zones, levels and time windows, show a method's signals, save scenarios, replay them, and see every method's verdict |
 | `tt setup` | check that everything needed is installed and set, and print the command that schedules the daily run in Windows |
-| `tt daily` | do everything the schedule does: update the data, resolve scenarios, check alerts and, once a week, write the report; a log goes to `data/logs/` |
+| `tt daily` | do everything the schedule does: update the data, resolve scenarios, check alerts and refresh the weekly report; a log goes to `data/logs/` |
 | `tt alerts check` | record what every locked method says today, and message your phone if a supported one has changed |
 | `tt alerts test` | send one test message to your phone |
 | `tt report weekly` | write a report on the last complete week (Monday to Sunday, UTC) to `reports/` |
