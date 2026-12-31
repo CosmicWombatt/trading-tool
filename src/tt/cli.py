@@ -17,6 +17,8 @@ import duckdb
 import typer
 
 from tt.access import DataAccess, load_holdout_settings
+from tt.chartbook.resolve import resolve_scenarios
+from tt.chartbook.scenarios import ScenarioStore
 from tt.config import load_config
 from tt.data_update import fetch_all
 from tt.paths import find_repo_root
@@ -48,6 +50,8 @@ run = typer.Typer(help="Inspect and replay evaluation attempts.")
 app.add_typer(run, name="run")
 dev = typer.Typer(help="Run hypothesis families on development data.")
 app.add_typer(dev, name="dev")
+scenarios = typer.Typer(help="Manage saved chart scenarios.")
+app.add_typer(scenarios, name="scenarios")
 
 
 def _show_version(requested: bool) -> None:
@@ -536,6 +540,33 @@ def check() -> None:
         typer.echo("warnings: none")
     if any(pair["status"] == "fail" for pair in pairs):
         raise typer.Exit(1)
+
+
+@scenarios.command()
+def resolve() -> None:
+    """Resolve open branches using the current live snapshot."""
+    run_at = now()
+    root = _repo_root()
+    data_root = root / "data"
+    try:
+        access = DataAccess("live", data_root, snapshot.read_current(data_root) or None)
+    except FileNotFoundError as error:
+        typer.echo("No snapshot. Run tt data update.")
+        raise typer.Exit(1) from error
+
+    config = load_config(root)
+    store = ScenarioStore(
+        data_root / "tt.duckdb", config.settings.holdout_start, config.settings.holdout_end
+    )
+    try:
+        for line in resolve_scenarios(store, access, config, run_at):
+            typer.echo(line)
+    except duckdb.IOException as error:
+        typer.echo(
+            "Could not use data/tt.duckdb. Another command may be using it; run this again. "
+            f"Results shown above are saved. ({error})"
+        )
+        raise typer.Exit(1) from error
 
 
 @app.command()

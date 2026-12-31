@@ -6,7 +6,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import cache
-from math import isfinite
 from typing import Literal
 
 import numpy as np
@@ -14,7 +13,8 @@ import polars as pl
 from numpy.typing import NDArray
 
 from tt.access import DataAccess
-from tt.chartbook.scenarios import Anchor, Branch, Invalidation, Scenario, Target
+from tt.chartbook.replay import is_practice, latest_available_at
+from tt.chartbook.scenarios import Branch, Invalidation, Scenario, anchor_price
 from tt.config import Config
 from tt.registry.families import Family
 from tt.validate.event import MIN_POOL_DATES, Cell, MatchedCase, matched_comparison
@@ -28,7 +28,6 @@ from tt.validate.outcomes import (
     first_touch,
     load_prices,
     pool_entries,
-    ratio_touches,
     select_cases,
 )
 from tt.validate.result import Comparison
@@ -37,22 +36,30 @@ type FloatArray = NDArray[np.float64]
 
 
 @dataclass(frozen=True)
-class _Levels:
+class ScenarioLevels:
     invalidation: Invalidation
     up: bool
     target_prices: tuple[float, ...]
     stop_price: float
 
+    @property
+    def nearest_target(self) -> float:
+        return min(self.target_prices) if self.up else max(self.target_prices)
+
 
 @dataclass(frozen=True)
-class _StopBars:
+class ScenarioBars:
     starts: list[datetime]
     ends: list[datetime]
     values: dict[str, FloatArray]
 
     @classmethod
-    def load(cls, access: DataAccess, prices: Prices, timeframe: str) -> "_StopBars":
+    def load(cls, access: DataAccess, prices: Prices, timeframe: str) -> "ScenarioBars":
         bars = access.outcome_bars(prices.series_id, timeframe, prices.start, prices.until)
+        return cls.from_frame(bars)
+
+    @classmethod
+    def from_frame(cls, bars: pl.DataFrame) -> "ScenarioBars":
         high, low, close = _ohlc(bars)
         return cls(
             _ordered_times(bars, "bar_start"),
@@ -62,9 +69,24 @@ class _StopBars:
 
 
 @dataclass(frozen=True)
+class DailyPath:
+    ends: list[datetime]
+    high: FloatArray
+    low: FloatArray
+    close: FloatArray
+
+
+@dataclass(frozen=True)
+class ScenarioTouch:
+    hit: bool
+    daily_index: int
+    stop_index: int | None = None
+
+
+@dataclass(frozen=True)
 class _Segment:
     prices: Prices
-    stops: dict[str, _StopBars]
+    stops: dict[str, ScenarioBars]
 
 
 @dataclass(frozen=True)
@@ -75,23 +97,10 @@ class _Candidate:
     horizon: int
     target: float
     stop: float
-    levels: _Levels
+    levels: ScenarioLevels
 
 
-def _anchor_price(
-    reference: Target | Invalidation, anchors: dict[str, Anchor], lower_edge: bool
-) -> float:
-    if reference.anchor_id is None:
-        price = reference.price
-    else:
-        anchor = anchors[reference.anchor_id]
-        price = anchor.price_2 if anchor.type == "zone" and not lower_edge else anchor.price_1
-    if price is None or not isfinite(price) or price <= 0:
-        raise ComparatorError("scenario levels must be finite and above 0")
-    return price
-
-
-def _scenario_levels(scenario: Scenario, branch: Branch) -> _Levels | Literal["unsupported"]:
+def scenario_levels(scenario: Scenario, branch: Branch) -> ScenarioLevels | Literal["unsupported"]:
     anchors = {anchor.anchor_id: anchor for anchor in scenario.anchors}
     references = (*branch.targets, branch.invalidation)
     for reference in references:
@@ -107,35 +116,87 @@ def _scenario_levels(scenario: Scenario, branch: Branch) -> _Levels | Literal["u
     if rule.timeframe not in ("1d", "1w", "1M"):
         raise ComparatorError(f"unsupported invalidation timeframe {rule.timeframe!r}")
     up = rule.op == "below"
-    return _Levels(
-        rule,
-        up,
-        tuple(_anchor_price(target, anchors, up) for target in branch.targets),
-        _anchor_price(rule, anchors, up),
-    )
+    try:
+        return ScenarioLevels(
+            rule,
+            up,
+            tuple(anchor_price(target, anchors, up) for target in branch.targets),
+            anchor_price(rule, anchors, up),
+        )
+    except ValueError as error:
+        raise ComparatorError(str(error)) from error
+
+
+def _breaks(values: FloatArray, stop: float, up: bool) -> NDArray[np.bool_]:
+    return values < stop if up else values > stop
+
+
+def scenario_touch(
+    daily: DailyPath,
+    bars: ScenarioBars,
+    entry: int,
+    end: int,
+    levels: ScenarioLevels,
+    *,
+    ratios: tuple[float, float] | None = None,
+    created_at: datetime | None = None,
+) -> ScenarioTouch | None:
+    """Find the first touch and its bar using saved levels or the scorer's ratios.
+
+    Resolution includes the save day's close. Scoring starts after its entry close.
+    """
+    first_day = entry if created_at is not None else entry + 1
+    if end < first_day:
+        return None
+    target, stop = ratios if ratios is not None else (levels.nearest_target, levels.stop_price)
+    scale = daily.close[entry] if ratios is not None else 1.0
+    rule = levels.invalidation
+    entry_close = daily.ends[entry]
+    stop_after = created_at if created_at is not None and rule.field == "close" else entry_close
+    first = bisect_right(bars.ends, stop_after)
+    if rule.field != "close":
+        first = max(first, bisect_left(bars.starts, entry_close))
+    last = bisect_right(bars.ends, daily.ends[end])
+    values = bars.values[rule.field][first:last] / scale
+    breaches = np.flatnonzero(_breaks(values, stop, levels.up))
+
+    stopped = np.zeros(end - first_day + 1, dtype=bool)
+    stop_index = None
+    if (
+        created_at is not None
+        and rule.field != "close"
+        and _breaks(daily.close[entry : entry + 1], stop, levels.up)[0]
+    ):
+        stopped[0] = True
+    elif breaches.size:
+        stop_index = first + int(breaches[0])
+        effective = bisect_left(daily.ends, bars.ends[stop_index], first_day)
+        stopped[effective - first_day] = True
+
+    path = daily.high if levels.up else daily.low
+    target_values = path[first_day : end + 1] / scale
+    if created_at is not None:
+        target_values[0] = daily.close[entry]
+    targets = target_values >= target if levels.up else target_values <= target
+    hit, offset = first_touch(targets, stopped)
+    if offset is None:
+        return None
+    return ScenarioTouch(hit, first_day + offset, None if hit else stop_index)
 
 
 def _hit(
-    segment: _Segment, entry: int, end: int, target: float, stop: float, levels: _Levels
+    segment: _Segment, entry: int, end: int, target: float, stop: float, levels: ScenarioLevels
 ) -> tuple[bool, datetime | None]:
     prices = segment.prices
-    rule = levels.invalidation
-    bars = segment.stops[rule.timeframe]
-    entry_close = prices.daily_end[entry]
-    first = bisect_right(bars.ends, entry_close)
-    if rule.field != "close":
-        first = max(first, bisect_left(bars.starts, entry_close))
-    last = bisect_right(bars.ends, prices.daily_end[end])
-    relative = bars.values[rule.field][first:last] / prices.close[entry]
-    breaches = np.flatnonzero(relative < stop if levels.up else relative > stop)
-
-    stopped = np.zeros(end - entry, dtype=bool)
-    if breaches.size:
-        effective = bisect_left(prices.daily_end, bars.ends[first + int(breaches[0])], entry + 1)
-        stopped[effective - entry - 1] = True
-
-    hit, day = first_touch(ratio_touches(prices, entry, end, target, levels.up), stopped)
-    return hit, None if day is None else prices.daily_end[entry + 1 + day]
+    touch = scenario_touch(
+        DailyPath(prices.daily_end, prices.high, prices.low, prices.close),
+        segment.stops[levels.invalidation.timeframe],
+        entry,
+        end,
+        levels,
+        ratios=(target, stop),
+    )
+    return (False, None) if touch is None else (touch.hit, prices.daily_end[touch.daily_index])
 
 
 def compare_scenarios(
@@ -165,18 +226,16 @@ def compare_scenarios(
         snapshot = open_snapshot(snapshot_id)
         if snapshot.mode != "live" or snapshot.snapshot_id != snapshot_id:
             raise ComparatorError("scenario history requires live access to its own snapshot")
-        latest = snapshot.bars(series.id, family.timeframe)["available_at"].max()
-        return latest if isinstance(latest, datetime) else None
+        return latest_available_at(snapshot.bars(series.id, family.timeframe))
 
     excluded = dict(backdated=0, unsupported=0)
-    eligible: list[tuple[Scenario, Branch, _Levels]] = []
+    eligible: list[tuple[Scenario, Branch, ScenarioLevels]] = []
     for scenario in ordered:
-        latest = last_available(scenario.snapshot_id)
-        if latest is not None and latest > scenario.as_of:
+        if is_practice(scenario.as_of, last_available(scenario.snapshot_id)):
             excluded["backdated"] += 1
             continue
         branch = next(branch for branch in scenario.branches if branch.is_primary)
-        levels = _scenario_levels(scenario, branch)
+        levels = scenario_levels(scenario, branch)
         if levels == "unsupported":
             excluded["unsupported"] += 1
             continue
@@ -209,7 +268,7 @@ def compare_scenarios(
     def load_segment(start: datetime, end: datetime) -> _Segment:
         prices = load_prices(access, series.id, "1d", start, end, allow_empty=True)
         return _Segment(
-            prices, {frame: _StopBars.load(access, prices, frame) for frame in stop_frames}
+            prices, {frame: ScenarioBars.load(access, prices, frame) for frame in stop_frames}
         )
 
     segments: list[_Segment] = []
@@ -263,7 +322,7 @@ def compare_scenarios(
             return "not_enterable"
 
         close = prices.close[entry]
-        target = min(levels.target_prices) if levels.up else max(levels.target_prices)
+        target = levels.nearest_target
         stop = levels.stop_price
         if not (stop < close < target if levels.up else target < close < stop):
             return "not_enterable"

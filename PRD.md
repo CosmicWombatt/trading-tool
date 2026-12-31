@@ -1,6 +1,6 @@
 # Trading Tool — Product Requirements
 
-Status: v0.3.9, 2026-12-30 (Phase 3.1 evidence thresholds in §8; Phase 3 split into milestones, method definitions in §8; Phase 2.4 verdict rules in §8; Phase 2.3 comparator rules in §8; Phase 2.2 simulator rules in §8; Phase 2.1 holdout rules in §8; Phase 2 split into milestones; Phase 1b.2 timing rules in §8; Phase 1b split into milestones; v0.3 revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
+Status: v0.3.11, 2026-12-31 (Phase 3.2 criteria met; Phase 3.2 chart and scenario rules in §8; Phase 3.1 evidence thresholds in §8; Phase 3 split into milestones, method definitions in §8; Phase 2.4 verdict rules in §8; Phase 2.3 comparator rules in §8; Phase 2.2 simulator rules in §8; Phase 2.1 holdout rules in §8; Phase 2 split into milestones; Phase 1b.2 timing rules in §8; Phase 1b split into milestones; v0.3 revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
 
 ## 1. Purpose
 
@@ -86,7 +86,7 @@ Holder-cohort metrics (short- and long-term holder cost basis, cohort SOPR) are 
 - FR-C1. Analyst-style charts: native candles (daily, weekly, monthly) per market convention, log scale, indicator overlays, detected levels and patterns.
 - FR-C2. The owner can draw and edit zones, horizontal levels, trendlines, points and time windows on a chart, and save them.
 - FR-C3. A scenario record stores: instrument, native timeframe, data snapshot id, chart anchors (type and time/price coordinates), thesis, one primary and any alternate scenarios, each with invalidation condition, target(s) and expiry, author (owner or AI), created time, chart as-of time, and status.
-- FR-C4. Scenarios resolve automatically from data after their creation time (invalidated, target hit, expired), and the resolution is recorded with the snapshot used.
+- FR-C4. Scenarios resolve automatically from data after their creation time (invalidated, target hit, expired), and the resolution is recorded with the snapshot used. A scenario drawn on a past chart date is practice: it can be replayed but is never resolved (§8).
 - FR-C5. Replay: open any saved scenario at its original snapshot with bars after its as-of time hidden, then step forward bar by bar.
 - FR-C6. A scenario can be promoted into a hypothesis family; a set of scenarios of one kind can be scored as a forward record.
 
@@ -240,9 +240,9 @@ Phase 3 is delivered as three milestones, each its own branch and pull request. 
 
 **3.2. Charts and scenarios.** Signal overlays and time windows on the chart (FR-C1, FR-C2), scenarios started from a signal with its levels filled in, and `tt scenarios resolve` (FR-C4). Done when:
 
-- [ ] Each example has a saved chart setup that replays the same way every time.
-- [ ] `tt scenarios resolve` marks open scenarios as target hit, invalidated or expired, and records the resolving bar and snapshot.
-- [ ] Signal markers dated 2022–2025 are hidden until the signal's family is confirmed, with a test.
+- [x] Each example has a saved chart setup that replays the same way every time.
+- [x] `tt scenarios resolve` marks open scenarios as target hit, invalidated or expired, and records the resolving bar and snapshot; practice scenarios are left alone.
+- [x] Signal markers dated 2022–2025 are hidden until the signal's family is confirmed, with a test.
 
 **3.3. Minimal dashboard and owner review.** One page with the three methods, their verdicts, scenarios and data age (FR-M1, FR-M2). Done when:
 
@@ -330,6 +330,19 @@ Each addition starts from a stated question and goes through the same validation
 - Cycle-low fairness check (planning simulation, 400 random price histories, nominal 5%): windows from the middle half of past cycle lengths, issued at each confirmed low, passed 1.8–3.7% of the time for lows defined by 10, 15 or 20 days each side. The random prices also produced 15-day lows about as often as real BTC, so evenly spaced lows alone are not evidence of a cycle. The middle-70% variant was not simulated then; the next entry covers both with the real code.
 - Phase 3 methods on simulated markets (3.1, real signals and detector, 1,000 runs per case, seed 20261230, nominal 5%, two kinds of market with no effect). Passes by luck: range reclaim 1.7–2.1%, cycle-low window 3.5–5.0%, cost basis 0.5–1.1%, all within the 7% limit. Large planted effects were found 86%, 100% and 87% of the time. Known limits: with no effect present the cycle-low test still shows about +2 points of capture rate on average, so a real effect of that size should be read as nothing; and the cost-basis test is strict, so a failure there is weak evidence against the method.
 - Confirming Phase 3 families: only a family that dev supports is worth confirming, since each question can use the holdout once. By the dev rate, four years would hold only about 5 range reclaims, below F0003's minimum of 10, so it probably cannot be confirmed on the holdout; its evidence would have to come from the forward period. The minimum is not lowered to avoid this (owner, 2026-12-30).
+- Charts and scenarios (Phase 3.2, plan approved by the owner 2026-12-30; rules in ARCHITECTURE.md §5):
+  - Starting a scenario from a signal fills in its drawings, levels and expiry, and the owner can change them before saving. Range reclaim supplies both the target and the invalidation. The other two methods make no claim about a price target, so the owner types it (owner).
+  - Cycle low: invalidated by a daily close below the last confirmed cycle low, and it expires 15 daily bars after the window ends, so a low on the window's last day can still be confirmed. Cost basis: invalidated by a weekly close back across the realised price, fixed at its value when the scenario is drawn, and it expires after 4 weeks (owner).
+  - A scenario drawn on a past chart date is labelled "practice, replay only" and is never resolved, because the owner may already know what happened. It was already barred from the scored record (Phase 2.3 above) (owner).
+  - Resolution uses only prices from after the save. The day of the save counts only by its close, because its high or low may have come earlier. If the target and the invalidation are reached on the same day, the scenario is invalidated. A recorded result is final, even if later data revises the bar (approved with the plan).
+  - A scenario is refused when its target and invalidation are not on opposite sides of the price (approved with the plan).
+  - If a day is missing from the data before the bar that would decide a scenario, it stays open and the command says so, because a final result must not rest on a gap (Claude; the owner may revisit).
+  - The chosen expiry day now counts in full. Until 3.2 an expiry was stored one microsecond before midnight, so that day's own bar, which ends at midnight, was left out (Claude).
+  - Anything a method shows on a bar in 2022–2025 is hidden until its family is confirmed: event markers, state shading, the realised price line and past cycle lows. Price bars stay visible. A window or level issued before 2022 may run into 2022, because it was known beforehand. A cycle low of December 2025 stays hidden even when it was confirmed in 2026, so for that window the owner types the invalidation (Claude).
+  - Known limit: a cycle-low scenario is resolved on its prices, not on whether the next low fell inside the window. That claim is tested by F0002.
+  - Known limit: signals issued from 2026 onward are computed from all earlier prices, so a cycle window uses cycle lengths from 2022–2025 and a January 2026 range reclaim uses late-2025 highs and lows. The 2022–2025 items themselves stay hidden.
+  - Known limit, gold and silver: method overlays are built for BTC. Before a gold or silver family gets one, two things need handling: a spot daily bar that starts on a Monday also holds the weekend, so a window starting there would be drawn up to two days late, and a signal on the first weekly bar (2002-12-30) falls before the calendar starts and would stop the overlay.
+  - Trendlines and points still cannot be drawn on the page (FR-C2); they come when a method needs them.
 - Phase order and Phase 2 split (owner, 2026-12-09): Phase 1c is built before Phase 2. Phase 2 is split into milestones 2.1–2.4 (§7).
 - Resolved 2026-11-29: development and running happen locally on Windows, in WSL (Ubuntu) via VS Code; Codex and Claude Code run there.
 - Chartbook as-of time (Phase 1c, owner 2026-12-09): every scenario stores a chart as-of time, the moment the chart is cut off at. It defaults to the latest bar; the owner may choose a past date to study history. The chart and replay show only bars published by then (`available_at` at or before the as-of time), so an unfinished bar never shows its final close. As-of times inside the holdout (2022-01-01 to 2025-12-31) are refused, so no scenario is drawn on holdout data; replay of an earlier scenario may step into the holdout for viewing, and scoring rules for that come in Phases 2 and 3.

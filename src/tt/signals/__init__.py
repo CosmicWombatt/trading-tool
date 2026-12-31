@@ -103,8 +103,10 @@ def signal_for(family: Family, variant: Variant, config: Config) -> Signal:
     return signal
 
 
-def load_inputs(access: DataAccess, config: Config, spec: SignalSpec) -> dict[str, pl.DataFrame]:
-    """Read the declared inputs through the run's guard, in snapshot row order."""
+def load_inputs(
+    access: DataAccess, config: Config, spec: SignalSpec, *, allow_empty: bool = False
+) -> dict[str, pl.DataFrame]:
+    """Read inputs through the guard, allowing empty frames for chart cutoffs on request."""
     price_ids = {
         series_id for instrument in config.instruments.values() for series_id in instrument.series
     }
@@ -116,7 +118,7 @@ def load_inputs(access: DataAccess, config: Config, spec: SignalSpec) -> dict[st
             frame = access.observations(series_id)
         else:
             raise SignalError(f"{spec.name}@{spec.version}: unknown input series {series_id!r}")
-        if frame.is_empty():
+        if frame.is_empty() and not allow_empty:
             raise SignalError(f"{spec.name}@{spec.version}: empty input series {series_id!r}")
         data[series_id] = frame
     return data
