@@ -21,6 +21,7 @@ from tt.alerts import ntfy, record, rules
 from tt.chartbook.resolve import resolve_scenarios
 from tt.chartbook.scenarios import ScenarioStore
 from tt.config import load_config, load_secrets
+from tt.daily import run_daily
 from tt.data_update import fetch_all
 from tt.paths import find_repo_root
 from tt.registry import Registry
@@ -38,6 +39,7 @@ from tt.registry.runs import (
 )
 from tt.registry.verdicts import write_dev_verdicts
 from tt.report.weekly import write_weekly
+from tt.setup import run_setup
 from tt.sources.http import HttpClient, redact_error
 from tt.store import snapshot
 from tt.validate.deflated import deflated_sharpe
@@ -600,8 +602,11 @@ def _reports() -> None:
 @report.command()
 def weekly() -> None:
     """Write a Markdown report for the last complete UTC week."""
-    root = _repo_root()
-    typer.echo(write_weekly(root, load_config(root), now()))
+    _weekly(_repo_root(), now())
+
+
+def _weekly(root: Path, run_at: datetime) -> None:
+    typer.echo(write_weekly(root, load_config(root), run_at))
 
 
 @scenarios.command()
@@ -629,6 +634,24 @@ def resolve() -> None:
             f"Results shown above are saved. ({error})"
         )
         raise typer.Exit(1) from error
+
+
+@app.command()
+def daily() -> None:
+    """Update data, resolve scenarios, check alerts and write any due report."""
+    root = _repo_root()
+    try:
+        code = run_daily(root, now, update, resolve, alerts_check, partial(_weekly, root))
+    except OSError as error:
+        typer.echo(f"Could not log the daily run ({type(error).__name__}).", err=True)
+        raise typer.Exit(1) from None
+    raise typer.Exit(code)
+
+
+@app.command()
+def setup() -> None:
+    """Check prerequisites and print the Windows Task Scheduler command."""
+    raise typer.Exit(run_setup(_repo_root(), now()))
 
 
 @app.command()

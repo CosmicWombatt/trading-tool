@@ -7,7 +7,7 @@ Personal research and monitoring platform for medium-to-long-term decisions in B
 - Accounts and keys: [SETUP.md](SETUP.md)
 - How AI sessions work on it: [CLAUDE.md](CLAUDE.md), [AGENTS.md](AGENTS.md)
 
-Status: Phase 3.3 built on the Phase 2 validation engine (milestones 2.1–2.4: data for BTC, gold, silver, ASX 200, macro, positioning and on-chain; a chartbook for drawing, saving and replaying scenarios; hypothesis families, locks, the run registry and the one-time holdout confirmation; the trade simulator with costs; the comparison against chance for each claim type; and verdicts corrected for the number of tests tried). Three BTC methods can be tested: a cost-basis filter (F0001), a cycle-low window (F0002) and a weekly range reclaim (F0003), e.g. `uv run tt dev run F0001`. `uv run pytest -m synthetic` checks the engine against simulated markets with known answers and prints the error rates (about 10 minutes). Simulated trading costs are starting assumptions: set your own in `config/settings.yaml` under `costs_bps` (25 means 0.25% per side). Run commands from the repo folder with `uv run` in front, e.g. `uv run tt data update`.
+Status: Phase 4.1 (monitoring) built on the Phase 2 validation engine (milestones 2.1–2.4: data for BTC, gold, silver, ASX 200, macro, positioning and on-chain; a chartbook for drawing, saving and replaying scenarios; hypothesis families, locks, the run registry and the one-time holdout confirmation; the trade simulator with costs; the comparison against chance for each claim type; and verdicts corrected for the number of tests tried). Three BTC methods can be tested: a cost-basis filter (F0001), a cycle-low window (F0002) and a weekly range reclaim (F0003), e.g. `uv run tt dev run F0001`. `uv run pytest -m synthetic` checks the engine against simulated markets with known answers and prints the error rates (about 10 minutes). Simulated trading costs are starting assumptions: set your own in `config/settings.yaml` under `costs_bps` (25 means 0.25% per side). Run commands from the repo folder with `uv run` in front, e.g. `uv run tt data update`.
 
 | Command | Does |
 | --- | --- |
@@ -16,6 +16,11 @@ Status: Phase 3.3 built on the Phase 2 validation engine (milestones 2.1–2.4: 
 | `tt data check` | show the quality and cross-check report and coverage for each observation series |
 | `tt data rebuild` | rebuild the snapshot from downloaded files, without the internet |
 | `tt dashboard` | open the chartbook at http://localhost:8501: draw zones, levels and time windows, show a method's signals, save scenarios, replay them, and see every method's verdict |
+| `tt setup` | check that everything needed is installed and set, and print the command that schedules the daily run in Windows |
+| `tt daily` | do everything the schedule does: update the data, resolve scenarios, check alerts and, once a week, write the report; a log goes to `data/logs/` |
+| `tt alerts check` | record what every locked method says today, and message your phone if a supported one has changed |
+| `tt alerts test` | send one test message to your phone |
+| `tt report weekly` | write a report on the last complete week (Monday to Sunday, UTC) to `reports/` |
 | `tt scenarios resolve` | check each open scenario against prices published since you saved it, and record target hit, invalidated or expired; run it after `tt data update` |
 | `tt families lock F0003` | freeze a hypothesis family (`config/families/F0003-*.yaml`); after this its file must not change, and a change means a new family |
 | `tt dev run F0003` | test every variant of a hypothesis family on the data before 2022, log each run and print a verdict for each; commit your changes first, or no verdict is written |
@@ -32,4 +37,8 @@ What happens to a saved scenario: `tt scenarios resolve` only uses prices from a
 
 The **Methods** view (third choice under **Mode**) shows how old the data is, every method with its verdict, and every saved scenario with its result. A method is listed under **Unvalidated** until a test gives it a `supported` verdict. **Effect** is how much better the method did than its comparison, in percentage points, with the range it could plausibly be; **Cases** is how many separate examples there were, with the minimum needed. The snapshot counts as stale when any download fails, so each method also shows how far its own data goes. **Open in Replay** opens a scenario's chart. An unsaved scenario in Draw is still there when you go back.
 
-Planned: `tt setup` (first-time setup check).
+Monitoring: once a family is locked (`tt families lock F0001`), each check records what its methods say, with the date, and never changes that record. This builds evidence on prices nobody had seen when the method was fixed. A state is recorded only when all the data it needs has arrived; until then the check says what it is waiting for. Nothing is recorded or sent while there are uncommitted code changes; the next check catches up.
+
+Phone alerts: install the ntfy app, subscribe to a topic with a long name nobody could guess, put it in `.env` as `NTFY_TOPIC=...`, then run `tt alerts test`. Only a method supported on the 2022–2025 data or on newer data can alert, at most once a day. None is supported yet, so expect no alerts for now. Problems with the daily run are never sent to the phone: they are in the log and the weekly report.
+
+Daily schedule: run `tt setup` and paste the command it prints into Windows PowerShell once. It runs every day at 00:30 UTC (10:30 in Brisbane), or when the computer is next on. To run it now, use `tt daily`.
