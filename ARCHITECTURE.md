@@ -456,7 +456,9 @@ One instrument, long/flat, target weights in [0, 1], daily fills. Code: `engine/
 | `metrics` | attempt_id, series, metric, value, ci_low, ci_high |
 | `trades` | attempt_id, decision_at, fill_series, fill_bar_end, fill_price, price_type, weight_before, weight_after, traded, cost_bps, synthetic_fill, first_return |
 | `verdicts` | family_id, variant_id, stage (`dev`/`confirm`/`forward`), verdict, p_value, q_value, n_tests (size of the correction pool), effect, ci_low, ci_high, n_independent, deflated_sharpe, attempt_id, decided_at |
-| `forward_record` | rule (signal@version + params), recorded_at, state, snapshot_id |
+| `forward_record` | family_id, variant_id, signal_at (primary key together), state (JSON), recorded_at, snapshot_id, git_commit (§8.1) |
+| `forward_checks` | family_id, variant_id, checked_at, snapshot_id, status (`ok`/`waiting`/`error`), detail, n_recorded, n_changed |
+| `alerts` | family_id, variant_id, day (primary key together), signal_at, state, status (`sending`/`sent`/`failed`), created_at, sent_at |
 | `scenarios`, `scenario_branches`, `anchors`, `scenario_signals`, `scenario_resolutions` | §5.2, §5.3 |
 | `holdout_events` | family_id (unique), grant_id, secret_sha256, opened_at, attempt_ids |
 
@@ -498,15 +500,43 @@ A variant whose run failed gets no verdict; it is reported as an error.
   - *Methods*: every family file, split by variant into "Supported" and "Unvalidated". The verdict is chosen by the overlay rule of §5.1, from one shared function. Each variant shows verdict, stage, effect and interval beside the family's minimum effect, q-value and number of tests, independent cases beside the minimum, and run id. A family file that differs from the one its run used is flagged, because the thresholds beside the verdict may have changed.
   - *Scenarios*: grouped by the family of the signal they started from, the rest under "Other". Each branch shows its invalidation and targets as prices, expiry, and state: its recorded result (with bar, price and snapshot), else "practice, replay only" (§5.3), else open. An open branch past its expiry points to `tt scenarios resolve`. The page never resolves anything itself.
   - A family file that cannot be read, or a locked one that changed, shows its error in place of its verdicts and the other methods still appear. A database in use by another command shows a message.
-- **Weekly report** (`tt report weekly`).
-- **Alerts** (`tt alerts check`): live mode; ntfy message when a locked, supported rule changes state; one per rule per day.
+- **Weekly report**, **alerts** and the **forward record**: §8.1.
 - **MCP server** (`tt mcp`): `get_series`, `list_signals`, `describe_regime`, `run_dev`, `list_results`, `get_run`, `render_chart`, `save_scenario`, `list_scenarios`. No confirm-mode tool.
+
+### 8.1 Monitoring (Phase 4.1)
+
+Code: `src/tt/alerts/` (`record.py`, `rules.py`, `ntfy.py`), `src/tt/report/weekly.py`, `src/tt/daily.py`, `src/tt/setup.py`. A *rule* is one variant of a locked family. Phase 4.1 adds nothing to `settings.yaml` or `instruments.yaml`, because `config_hash` covers them and a change would make existing dev runs unusable for `tt confirm`.
+
+**Forward record.** `tt alerts check` computes each rule's signal in `live` mode on one pinned snapshot and stores one row per signal time.
+
+- A row is stored only when its `available_at` is after both the family's `locked_at` and the end of the holdout, and not after the time of the check.
+- `state` is the canonical JSON of the output row without `available_at`: true, false or null for a state; the levels for an event; the window for a timing window; the weight for a strategy. False event rows are stored too, so a quiet week is on record.
+- **Waiting.** Every input series must have a raw file in the snapshot fetched at or after the row's `available_at` (from the snapshot's `inputs.json`). Later rows are left for a later check, and the check's status is `waiting` with the series named.
+- **Final.** A stored row is never updated. When a check computes a different state for a stored time, or no longer produces it, the row stays and is counted in `n_changed`.
+- Every check writes one `forward_checks` row per rule, so a period with no signal can be told from one that was not checked. A changed family file, an unknown signal or a failed computation is an `error` for that rule only.
+- From a dirty working tree nothing is recorded or sent, and the command says so. The next clean check records the missed rows.
+
+**Alerts.** Only a rule whose current verdict (`current_verdict`, §5.1) is `supported` at stage `confirm` or `forward` can alert. Alerts read `forward_record` only, so they can never run ahead of it.
+
+- *State and strategy rules*: the reference is the state of the last sent alert, else the last state recorded at or before the verdict's `decided_at`, else the first one recorded after it. An alert is due when the newest defined state differs from the reference. A state that changed and changed back between two checks sends nothing.
+- *Event and window rules*: an alert is due when a true row is newer than the last sent alert's `signal_at`, else than the verdict's `decided_at`. Several at once give one message about the newest, with the count.
+- *One a day*: before sending, a row for (rule, UTC day) is written as `sending`; it becomes `sent` or `failed`. A `sent` or `sending` row blocks that rule for the day; a `failed` one is tried again at the next check. A crash can therefore delay an alert to the next day but never send two in one.
+- *Message*: family and variant, the family's question, the new state, the signal's date, and the verdict's stage and run id. No holdings, prices the owner typed, or personal details.
+
+**ntfy.** Messages are posted as JSON to `https://ntfy.sh/`, with the topic in the body so it never appears in a URL. The topic is a `Secret` read from `.env`, 1 to 64 letters, digits, `_` or `-`; under 16 characters `tt setup` warns that it can be guessed. Errors show the status code or error type only. `tt alerts test` sends one fixed message and writes nothing.
+
+**Weekly report.** `tt report weekly` writes `reports/weekly-<Monday>.md` (gitignored) for the last complete week, Monday to Sunday UTC, replacing an earlier copy of the same week. It has: data age and failing series; the week's close and change for BTC, GLD, SLV, ASX 200 and AUD/USD; new verdicts with run ids; supported rules with their state and changes; unvalidated rules, labelled, with only the number of states recorded and any waiting or failed checks (PRD §8, Phase 3.3); alerts sent; scenarios saved and resolved in the week, and open ones expiring within 14 days. It reuses `report/methods.py`.
+
+**Daily run.** `tt daily` runs the data update, `scenarios resolve`, `alerts check`, and the weekly report when the last complete week has none. Each step runs even if an earlier one failed. Output goes to the screen and to `data/logs/daily-<UTC date>.log`, and the exit code is 1 if any step failed.
+
+**Refused downloads.** When a Dukascopy download fails after its retries, the other Dukascopy series are skipped for the rest of that update, and later updates skip the source until 72 hours after its last failed attempt in the manifest. A skip prints the time it will be tried again and writes no manifest row, so the last error stays the latest entry and the series is still shown as failing. This lives in `data_update.py`, outside the curation code version (§4.6).
 
 ## 9. Operation on the owner's computer
 
 | Command | Does |
 | --- | --- |
-| `tt setup` | checks Python/uv, creates `.env` from template, folders, prints the Task Scheduler command |
+| `tt setup` | checks Python and `uv`, creates `.env` from the template if missing (never overwrites it) and the data folders, says which keys are missing without printing any, prints the Task Scheduler command |
+| `tt daily` | everything the schedule runs: update, resolve, alerts, weekly report (§8.1) |
 | `tt data update` | fetch, build, check, publish snapshot atomically; `--verbose` prints each step |
 | `tt data status` | live snapshot id, age, stale flag, last failure |
 | `tt data check` | quality and cross-check report |
@@ -516,10 +546,11 @@ A variant whose run failed gets no verdict; it is reported as an error.
 | `tt run replay <attempt_id>` | re-run a logged dev run and check its metrics and trades match |
 | `tt families lock F0003` | freeze a family before confirmation |
 | `tt confirm F0003` | owner-only, one-time holdout confirmation |
-| `tt alerts check` | evaluate live rules, send ntfy if needed |
+| `tt alerts check` | record every locked rule's state, send ntfy if needed |
+| `tt alerts test` | send one test message to the phone |
 | `tt report weekly` | write the weekly report |
 
-Windows with WSL (Ubuntu): repo, `uv`, Codex and Claude Code live inside WSL (e.g. `~/code/trading-tool`, not under `/mnt/c`). A Windows Task Scheduler task runs `wsl.exe -d Ubuntu -- bash -lc "cd ~/code/trading-tool && uv run tt data update && uv run tt scenarios resolve && uv run tt alerts check"` daily. The dashboard opens in the Windows browser at `http://localhost:8501`.
+Windows with WSL (Ubuntu): repo, `uv`, Codex and Claude Code live inside WSL (e.g. `~/code/trading-tool`, not under `/mnt/c`). A Windows Task Scheduler task runs `wsl.exe -d Ubuntu -- bash -lc "cd <repo> && uv run tt daily"` every day at 00:30 UTC in local time. `tt setup` prints the PowerShell command that creates it, with the real folder and distribution, set to run at the next chance after a missed start and on battery. The dashboard opens in the Windows browser at `http://localhost:8501`.
 
 ## 10. Testing strategy
 
