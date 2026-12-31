@@ -12,6 +12,13 @@ from tt import cli
 from tt.alerts import record
 
 
+def test_no_locked_families(case: AlertCase) -> None:
+    result = case.run(FIRST)
+    assert result.exit_code == 0
+    assert result.output.strip() == "No locked families, so nothing to record."
+    assert not case.requests
+
+
 def test_fixed_test_message_does_not_open_database(case: AlertCase) -> None:
     case.work.registry._db_path.unlink()
     result = CliRunner().invoke(cli.app, ["alerts", "test"])

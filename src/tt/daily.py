@@ -3,13 +3,15 @@
 import sys
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
+from functools import partial
 from io import TextIOBase
 from pathlib import Path
 from typing import TextIO
 from urllib.parse import quote, quote_plus
 
 import typer
+from polars.exceptions import PanicException
 
 from tt.config import load_secrets
 from tt.sources.http import redact_error
@@ -78,19 +80,11 @@ def run_daily(
     log_path.parent.mkdir(parents=True, exist_ok=True)
     redact = _redactor(root)
 
-    def report_if_missing() -> int | None:
-        # Use the same Monday-to-Sunday UTC week as write_weekly.
-        monday = started.date() - timedelta(days=started.weekday() + 7)
-        if (root / "reports" / f"weekly-{monday}.md").is_file():
-            typer.echo("Report already exists.")
-            return None
-        return weekly(started)
-
     steps = (
         ("Data update", update),
         ("Scenarios resolve", resolve),
         ("Alerts check", alerts),
-        ("Weekly report", report_if_missing),
+        ("Weekly report", partial(weekly, started)),
     )
     failed = False
     with log_path.open("a", encoding="utf-8", buffering=1) as log:
@@ -119,7 +113,7 @@ def run_daily(
                             if isinstance(error.code, int)
                             else int(error.code is not None)
                         )
-                    except Exception as error:
+                    except (Exception, PanicException) as error:
                         code = 1
                         detail = redact(f"{type(error).__name__}: {error}")
                     finally:

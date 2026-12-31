@@ -5,6 +5,7 @@ from urllib.parse import quote_plus
 
 import pytest
 import typer
+from polars.exceptions import PanicException
 from typer.testing import CliRunner, Result
 
 from tt import cli
@@ -55,7 +56,7 @@ def test_success(daily_run: DailyRun) -> None:
 
 
 @pytest.mark.parametrize(("step", "heading"), STEPS)
-@pytest.mark.parametrize("failure", ["exception", "exit", "return"])
+@pytest.mark.parametrize("failure", ["exception", "exit", "return", "panic"])
 def test_step_failure(
     daily_run: DailyRun, monkeypatch: pytest.MonkeyPatch, step: str, heading: str, failure: str
 ) -> None:
@@ -67,6 +68,8 @@ def test_step_failure(
             raise RuntimeError("broken")
         if failure == "exit":
             raise typer.Exit(2)
+        if failure == "panic":
+            raise PanicException("Polars step panicked")
         return 2
 
     monkeypatch.setattr(cli, step, fail, raising=False)
@@ -75,6 +78,8 @@ def test_step_failure(
     assert calls == [name for name, _ in STEPS]
     assert f"{heading} failed" in result.output
     assert f"{heading} failed" in log.read_text()
+    if failure == "panic":
+        assert "PanicException: Polars step panicked" in log.read_text()
 
 
 def test_existing_weekly_report(daily_run: DailyRun) -> None:
@@ -82,9 +87,8 @@ def test_existing_weekly_report(daily_run: DailyRun) -> None:
     report.parent.mkdir()
     report.write_text("existing report")
     assert run().exit_code == 0
-    assert calls == [name for name, _ in STEPS[:-1]]
-    assert "Weekly report" in log.read_text()
-    assert report.read_text() == "existing report"
+    assert calls == [name for name, _ in STEPS]
+    assert "output from _weekly" in log.read_text()
 
 
 def test_append_and_flush(daily_run: DailyRun, monkeypatch: pytest.MonkeyPatch) -> None:

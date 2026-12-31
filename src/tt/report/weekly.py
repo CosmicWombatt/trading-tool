@@ -2,6 +2,7 @@
 
 import json
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import isfinite
 from pathlib import Path
@@ -10,6 +11,7 @@ from tempfile import NamedTemporaryFile
 import polars as pl
 
 from tt.access import DataAccess
+from tt.alerts.record import _locked_variant_ids
 from tt.alerts.rules import _Change, _describe_change
 from tt.chartbook.scenarios import ScenarioStore
 from tt.config import Config
@@ -63,7 +65,11 @@ def _data(
         return ["- Could not read snapshot health.", f"- {_text(str(error))}"], current
     lines = ["- No live snapshot yet."]
     if status.current_id is not None:
-        age = "age unknown" if status.age_hours is None else f"{status.age_hours:.1f} hours old"
+        age = (
+            "age unknown"
+            if status.age_hours is None
+            else f"{max(0.0, status.age_hours):.1f} hours old"
+        )
         lines = [f"- Live snapshot {_text(status.current_id[:8])} is {age}."]
     lines.extend(
         f"- Data needs attention ({_text(reason)})."
@@ -88,6 +94,7 @@ def _prices(
     except (OSError, ValueError):
         return ["- Could not open the live snapshot for prices."]
     lines = []
+    baseline_cutoff = start - timedelta(days=7)
     for series, name in _PRICES.items():
         try:
             if series == _AUDUSD:
@@ -99,6 +106,7 @@ def _prices(
                     .select("period_date", "value")
                 )
                 in_week = pl.col("period_date") >= start.date()
+                old_baseline = pl.col("period_date") < baseline_cutoff.date()
             else:
                 values = (
                     access.bars(series, "1d")
@@ -107,6 +115,7 @@ def _prices(
                     .select("bar_end", "label_date", pl.col("close").alias("value"))
                 )
                 in_week = pl.col("bar_end") > start
+                old_baseline = pl.col("bar_end") < baseline_cutoff
 
             values = values.filter(pl.col("value").is_finite())
             latest = values.filter(in_week).select(pl.exclude("bar_end")).tail(1)
@@ -114,11 +123,20 @@ def _prices(
                 lines.append(f"- {name} ({series}) — no data for the week.")
                 continue
             day, value = latest.row(0)
-            before = values.filter(~in_week)["value"]
+            before = (
+                values.filter(~in_week)
+                .select(pl.exclude("bar_end"), old_baseline.alias("old"))
+                .tail(1)
+            )
             change = "no earlier close for comparison"
             if not before.is_empty():
-                previous = before[-1]
-                change = f"{(value / previous - 1):+.1%}" if previous else "earlier close was zero"
+                previous_day, previous, old = before.row(0)
+                if previous:
+                    change = f"{(value / previous - 1):+.1%}"
+                    if old:
+                        change += f" since {previous_day}"
+                else:
+                    change = "earlier close was zero"
             lines.append(f"- {name} ({series}) — {_price(value, series)} on {day}, {change}.")
         except (OSError, ValueError, pl.exceptions.PolarsError):
             lines.append(f"- {name} ({series}) — could not read price data.")
@@ -150,7 +168,7 @@ def _verdict_lines(verdict: Verdict, claim_type: str | None, question: str | Non
 
 
 def _supported_state(
-    rows: list[tuple[datetime, str, datetime]], claim_type: str, start: datetime
+    rows: list[tuple[datetime, str, datetime]], claim_type: str, start: datetime, checked: bool
 ) -> list[str]:
     if not rows:
         return ["No forward state recorded."]
@@ -176,6 +194,24 @@ def _supported_state(
                     latest_active = _Change(stamp, json.dumps(events))
 
     if not stateful:
+        if not checked:
+            values = json.loads(latest_state)
+            events = [row for row in values if row["value"] is True]
+            if events:
+                description = _describe_change(
+                    claim_type, _Change(latest_at, json.dumps(events))
+                ).splitlines()
+                return [
+                    f"{description[0].replace('New ', 'Last recorded ', 1)} "
+                    f"(signal dated {latest_at.date()}).",
+                    *description[1:],
+                ]
+            label = (
+                "Signal state unavailable"
+                if any(row["value"] is None for row in values)
+                else "No signal"
+            )
+            return [f"{label} (signal dated {latest_at.date()})."]
         if latest_active is None:
             return ["No new signal recorded this week."]
         description = _describe_change(claim_type, latest_active).splitlines()
@@ -195,7 +231,7 @@ def _supported_state(
     summary = [f"{description} (signal dated {latest_at.date()})."]
     if changes > 1:
         summary.append(f"{changes} changes recorded this week.")
-    if changes == 0:
+    if checked and changes == 0:
         summary.append("No change recorded this week.")
     return summary
 
@@ -227,14 +263,40 @@ def _supported_verdicts(
     return verdicts
 
 
-def _check_note(checked_at: datetime, status: str, detail: str | None, old_gap: bool) -> list[str]:
-    if status == "error":
-        return [f"Latest check failed on {checked_at.date()}."]
-    if status == "waiting":
-        label = "Old gap" if old_gap else "Waiting for new data"
-        reason = f" ({_text(detail.removeprefix('Waiting for '))})" if detail else ""
-        return [f"{label}{reason}."]
-    return []
+@dataclass(frozen=True)
+class _WeeklyChecks:
+    checked_at: datetime
+    status: str
+    detail: str | None
+    changed: int
+    old_gap: bool
+    waiting_for_new: bool
+    filled: str | None
+    total: int
+    failed: int
+
+
+def _check_notes(checks: _WeeklyChecks | None) -> list[str]:
+    if checks is None:
+        return ["Not checked this week."]
+    notes = []
+    if checks.failed:
+        notes.append(f"{checks.failed} of {checks.total} checks failed this week.")
+    if checks.status == "error":
+        notes.append(f"Latest check failed on {checks.checked_at.date()}.")
+    if checks.status == "waiting" and checks.filled:
+        notes.append(checks.filled)
+    elif checks.status == "waiting":
+        reason = _text(checks.detail.removeprefix("Waiting for ")) if checks.detail else ""
+        if checks.old_gap and checks.waiting_for_new:
+            suffix = f" {reason.rstrip('.')}." if reason else ""
+            notes.append(f"Waiting for new data. An older gap also remains.{suffix}")
+        else:
+            label = "Waiting for new data" if checks.waiting_for_new else "Old gap"
+            if not checks.waiting_for_new and not checks.old_gap:
+                label = "Waiting"
+            notes.append(f"{label} ({reason})." if reason else f"{label}.")
+    return notes
 
 
 def _monitoring(
@@ -243,12 +305,13 @@ def _monitoring(
     supported_verdicts: dict[tuple[str, str], Verdict],
     start: datetime,
     end: datetime,
+    now: datetime,
 ) -> tuple[list[str], list[str], list[str]]:
     supported: list[str] = []
     unvalidated: list[str] = []
     families = {method.family_id: method.family for method in methods}
     with registry._connection() as conn:
-        locked = {family for (family,) in conn.execute("SELECT family_id FROM families").fetchall()}
+        locked = dict(conn.execute("SELECT family_id, yaml FROM families").fetchall())
         counts = {
             (family, variant): count
             for family, variant, count in conn.execute(
@@ -261,24 +324,48 @@ def _monitoring(
         }
         check_rows = conn.execute(
             """
+                WITH latest_signals AS (
+                    SELECT family_id, variant_id, max(signal_at) AS newest
+                    FROM forward_record WHERE recorded_at <= ? GROUP BY family_id, variant_id
+                ), checked AS (
+                    -- A held signal recorded by a later check is no longer a gap.
+                    SELECT *,
+                        CASE WHEN NOT EXISTS (
+                            FROM forward_record r WHERE r.family_id = f.family_id
+                            AND r.variant_id = f.variant_id AND r.signal_at = f.held_from
+                            AND r.recorded_at <= ?
+                        ) THEN held_from END AS open_from,
+                        CASE WHEN NOT EXISTS (
+                            FROM forward_record r WHERE r.family_id = f.family_id
+                            AND r.variant_id = f.variant_id AND r.signal_at = f.held_to
+                            AND r.recorded_at <= ?
+                        ) THEN held_to END AS open_to
+                    FROM forward_checks f
+                )
                 SELECT c.family_id, c.variant_id, c.checked_at, c.status, c.detail, c.n_changed,
-                    EXISTS (
-                        SELECT 1 FROM forward_record r
-                        WHERE r.family_id = c.family_id AND r.variant_id = c.variant_id
-                            AND r.signal_at > c.held_from
-                    )
-                FROM forward_checks c WHERE c.checked_at >= ? AND c.checked_at < ?
+                    coalesce(least(c.open_from, c.open_to) < s.newest, false) AS old_gap,
+                    s.newest IS NULL OR coalesce(c.open_to > s.newest, false) AS waiting_for_new,
+                    CASE WHEN c.held_from IS NULL OR c.open_from IS NOT NULL
+                            OR c.open_to IS NOT NULL THEN NULL
+                        WHEN c.held_from = c.held_to THEN 'The held signal was recorded since.'
+                        ELSE 'Held signals were recorded since. The next check shows any gap left.'
+                    END AS filled,
+                    count(*) OVER rule_checks AS total,
+                    count(*) FILTER (WHERE c.status = 'error') OVER rule_checks AS failed
+                FROM checked c
+                LEFT JOIN latest_signals s USING (family_id, variant_id)
+                WHERE c.checked_at >= ? AND c.checked_at < ?
+                WINDOW rule_checks AS (PARTITION BY c.family_id, c.variant_id)
                 QUALIFY row_number() OVER (
                     PARTITION BY c.family_id, c.variant_id
                     ORDER BY c.checked_at DESC, c.status, c.detail, c.n_changed DESC,
                         c.held_from, c.held_to
                 ) = 1
                 """,
-            [start, end],
+            [now, now, now, start, end],
         ).fetchall()
         checks = {
-            (family, variant): (checked_at, status, detail, old_gap, changed)
-            for family, variant, checked_at, status, detail, changed, old_gap in check_rows
+            (family, variant): _WeeklyChecks(*summary) for family, variant, *summary in check_rows
         }
         for method in methods:
             family = method.family
@@ -291,9 +378,13 @@ def _monitoring(
                 if verdict is None:
                     continue
                 supported.append(f"- {_text('/'.join(rule))} — {_text(family.question)}")
-                supported.append(
-                    f"  - Supported in {_STAGES[verdict.stage]}, run {_text(verdict.attempt_id)}."
-                )
+                attempt = _text(verdict.attempt_id)
+                if verdict.stage == "dev":
+                    supported.append(
+                        f"  - Supported in development only, so it cannot alert (run {attempt})."
+                    )
+                else:
+                    supported.append(f"  - Supported in {_STAGES[verdict.stage]}, run {attempt}.")
                 if family.id not in locked:
                     supported.append("  - Not locked, so nothing is recorded.")
                     continue
@@ -313,18 +404,15 @@ def _monitoring(
                     """,
                     [*rule, end, start, start],
                 ).fetchall()
-                details = _supported_state(rows, family.claim_type, start)
+                check = checks.get(rule)
+                details = _supported_state(rows, family.claim_type, start, check is not None)
                 supported.extend(f"  - {_text(line, at_line_start=True)}" for line in details)
-                if rule in checks:
-                    checked_at, status, detail, old_gap, changed = checks[rule]
-                    supported.extend(
-                        f"  - {line}" for line in _check_note(checked_at, status, detail, old_gap)
+                supported.extend(f"  - {line}" for line in _check_notes(check))
+                if check is not None and check.changed:
+                    supported.append(
+                        f"  - Latest check would revise {check.changed} previously recorded "
+                        f"{'state' if check.changed == 1 else 'states'}."
                     )
-                    if changed:
-                        supported.append(
-                            f"  - Latest check would revise {changed} previously recorded "
-                            f"{'state' if changed == 1 else 'states'}."
-                        )
 
         alerts = [
             f"- {_text(f'{family}/{variant}')} — sent {sent_at:%Y-%m-%d %H:%M:%S} UTC "
@@ -344,8 +432,14 @@ def _monitoring(
         for method in methods
         for item in (*method.supported, *method.unvalidated)
     }
+    locked_rules = {
+        (family, variant)
+        for family, yaml in locked.items()
+        for variant in _locked_variant_ids(yaml)
+    }
     for rule in sorted(
-        (unvalidated_rules | counts.keys() | checks.keys()) - supported_verdicts.keys()
+        (unvalidated_rules | locked_rules | counts.keys() | checks.keys())
+        - supported_verdicts.keys()
     ):
         family = families.get(rule[0])
         name = _text("/".join(rule))
@@ -353,13 +447,11 @@ def _monitoring(
         if rule[0] not in locked:
             unvalidated.append("  - Not locked, so nothing is recorded.")
             continue
-        count = counts.get(rule, 0)
-        unvalidated.append(f"  - {count} {'state' if count == 1 else 'states'} recorded.")
-        if rule in checks:
-            checked_at, status, detail, old_gap, _ = checks[rule]
-            unvalidated.extend(
-                f"  - {line}" for line in _check_note(checked_at, status, detail, old_gap)
-            )
+        check = checks.get(rule)
+        if check is not None:
+            count = counts.get(rule, 0)
+            unvalidated.append(f"  - {count} {'state' if count == 1 else 'states'} recorded.")
+        unvalidated.extend(f"  - {line}" for line in _check_notes(check))
     return supported, unvalidated, alerts
 
 
@@ -415,12 +507,18 @@ def _scenarios(
     ]
 
 
-def write_weekly(repo_root: Path, config: Config, now: datetime) -> Path:
+def write_weekly(
+    repo_root: Path, config: Config, now: datetime, *, week_as_of: datetime | None = None
+) -> Path:
     """Write and return the report path using the caller's clock."""
-    if now.utcoffset() is None:
+    week_as_of = now if week_as_of is None else week_as_of
+    if now.utcoffset() is None or week_as_of.utcoffset() is None:
         raise ValueError("Weekly report time must be timezone-aware")
     now = now.astimezone(UTC)
-    end = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=now.weekday())
+    week_as_of = week_as_of.astimezone(UTC)
+    end = week_as_of.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(
+        days=week_as_of.weekday()
+    )
     start = end - timedelta(days=7)
     data_root = repo_root / "data"
     registry = Registry(data_root / "tt.duckdb")
@@ -433,7 +531,9 @@ def write_weekly(repo_root: Path, config: Config, now: datetime) -> Path:
     )
     reader = _WeekReader(registry, end)
     supported_verdicts = _supported_verdicts(reader, methods, end)
-    supported, unvalidated, alerts = _monitoring(registry, methods, supported_verdicts, start, end)
+    supported, unvalidated, alerts = _monitoring(
+        registry, methods, supported_verdicts, start, end, now
+    )
     new_supported: list[str] = []
     new_unvalidated: list[str] = []
     families = {item.family_id: item.family for item in methods}

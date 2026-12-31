@@ -567,6 +567,8 @@ def alerts_check() -> None:
         typer.echo(f"Could not check alerts ({type(error).__name__})", err=True)
         raise typer.Exit(1) from None
 
+    if not results:
+        typer.echo("No locked families, so nothing to record.")
     for result in results:
         forward = result.forward
         detail = f" ({' '.join(forward.detail.splitlines())})" if forward.detail else ""
@@ -602,11 +604,11 @@ def _reports() -> None:
 @report.command()
 def weekly() -> None:
     """Write a Markdown report for the last complete UTC week."""
-    _weekly(_repo_root(), now())
+    _weekly(_repo_root())
 
 
-def _weekly(root: Path, run_at: datetime) -> None:
-    typer.echo(write_weekly(root, load_config(root), run_at))
+def _weekly(root: Path, week_as_of: datetime | None = None) -> None:
+    typer.echo(write_weekly(root, load_config(root), now(), week_as_of=week_as_of))
 
 
 @scenarios.command()
@@ -638,7 +640,7 @@ def resolve() -> None:
 
 @app.command()
 def daily() -> None:
-    """Update data, resolve scenarios, check alerts and write any due report."""
+    """Update data, resolve scenarios, check alerts and rewrite the weekly report."""
     root = _repo_root()
     try:
         code = run_daily(root, now, update, resolve, alerts_check, partial(_weekly, root))

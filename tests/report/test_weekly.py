@@ -5,6 +5,7 @@ from shutil import copytree
 
 import polars as pl
 import pytest
+import typer
 from chartbook.test_overlays import bars, publish, record_verdict, utc
 from typer.testing import CliRunner
 
@@ -20,6 +21,7 @@ from tt.store.manifest import Manifest
 NOW = utc("2027-01-20 12:00")
 START = utc("2027-01-11")
 END = utc("2027-01-18")
+FETCHED = utc("2027-01-19")
 TICK = timedelta(microseconds=1)
 BTC = "BTC.spot.bitstamp"
 HEADINGS = (
@@ -60,11 +62,98 @@ def test_cli_week(repo: Path, monkeypatch: pytest.MonkeyPatch, now: datetime, mo
     assert f"{monday} to {(date.fromisoformat(monday) + timedelta(days=6))}" in path.read_text()
 
 
-def _publish_prices(repo: Path, prices: pl.DataFrame, observations: pl.DataFrame | None = None):
+def _publish_prices(
+    repo: Path,
+    prices: pl.DataFrame,
+    observations: pl.DataFrame | None = None,
+    *,
+    fetched: datetime = FETCHED,
+) -> None:
     publish(repo, prices, observations)
     (repo / "data/curated/snapshots/S1/inputs.json").write_text(
-        '{"raw":[{"file":"20270119T000000000000Z.csv"}]}'
+        f'{{"raw":[{{"file":"{fetched:%Y%m%dT%H%M%S%fZ}.csv"}}]}}'
     )
+
+
+def test_daily_rewrites_report_after_update_recovers(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monday = END + timedelta(minutes=30)
+    tuesday = monday + timedelta(days=1)
+    monkeypatch.setattr(cli, "_repo_root", lambda: repo)
+    monkeypatch.setattr(cli, "resolve", lambda: None)
+    monkeypatch.setattr(cli, "alerts_check", lambda: None)
+    monkeypatch.setattr(cli, "now", lambda: monday)
+
+    def fail() -> None:
+        raise typer.Exit(1)
+
+    monkeypatch.setattr(cli, "update", fail)
+    runner = CliRunner()
+    assert runner.invoke(cli.app, ["daily"]).exit_code == 1
+    path = repo / "reports/weekly-2027-01-11.md"
+    prices = _section(path.read_text(), "Prices")
+    assert f"Bitcoin ({BTC}) — no data for the week." in prices
+
+    def update() -> None:
+        _publish_prices(repo, bars(END - timedelta(days=1), "1d", [(111, 109, 110)]))
+
+    monkeypatch.setattr(cli, "update", update)
+    monkeypatch.setattr(cli, "now", lambda: tuesday)
+    assert runner.invoke(cli.app, ["daily"]).exit_code == 0
+    assert f"Bitcoin ({BTC}) — 110.00 on 2027-01-17" in _section(path.read_text(), "Prices")
+
+
+def test_daily_report_uses_write_time_and_start_week(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = END - timedelta(minutes=30)
+    fetched = END + timedelta(minutes=15)
+    write_at = fetched + timedelta(minutes=30)
+    clock = iter((started, write_at))
+    monkeypatch.setattr(cli, "_repo_root", lambda: repo)
+    monkeypatch.setattr(cli, "now", lambda: next(clock, write_at))
+    monkeypatch.setattr(cli, "resolve", lambda: None)
+    monkeypatch.setattr(cli, "alerts_check", lambda: None)
+
+    def update() -> None:
+        prices = pl.concat(
+            [
+                bars(utc("2027-01-09"), "1d", [(111, 109, 110)]).with_columns(
+                    available_at=pl.lit(fetched)
+                ),
+                bars(utc("2027-01-10"), "1d", [(999, 998, 999)]).with_columns(
+                    available_at=pl.lit(write_at + TICK)
+                ),
+            ]
+        )
+        _publish_prices(repo, prices, fetched=fetched)
+
+    monkeypatch.setattr(cli, "update", update)
+    result = CliRunner().invoke(cli.app, ["daily"])
+    assert result.exit_code == 0, result.output
+    markdown = (repo / "reports/weekly-2027-01-04.md").read_text()
+    assert "0.5 hours old" in _section(markdown, "Data")
+    prices = _section(markdown, "Prices")
+    assert "110.00 on 2027-01-09" in prices
+    assert "999" not in prices
+
+
+def test_data_age_cannot_be_negative(repo: Path) -> None:
+    _publish_prices(repo, bars(START, "1d", [(111, 109, 110)]), fetched=NOW + timedelta(hours=1))
+    assert " is 0.0 hours old." in _section(_write(repo).read_text(), "Data")
+
+
+@pytest.mark.parametrize(
+    ("prior", "change"),
+    [("2026-12-04", "+6.1% since 2026-12-04"), ("2027-01-03", "+6.1%")],
+)
+def test_price_change_dates_an_old_close(repo: Path, prior: str, change: str) -> None:
+    prices = pl.concat(
+        [bars(utc(prior), "1d", [(101, 99, 100)]), bars(START, "1d", [(107, 105, 106.1)])]
+    )
+    _publish_prices(repo, prices)
+    assert f"106.10 on 2027-01-11, {change}." in _section(_write(repo).read_text(), "Prices")
 
 
 def test_prices(repo: Path) -> None:
@@ -158,8 +247,129 @@ def test_unvalidated_rule_questions_and_lock_status(repo: Path) -> None:
     unlocked = load_family(family_path(repo, "F0002"))
     lock_family(registry, repo, locked.id, START - TICK)
     methods = _section(_write(repo).read_text(), "Unvalidated methods")
-    assert f"- F0001/v1 — {locked.question}\n  - 0 states recorded." in methods
+    assert f"- F0001/v1 — {locked.question}\n  - Not checked this week." in methods
+    assert "0 states recorded" not in methods
     assert (f"- F0002/v1 — {unlocked.question}\n  - Not locked, so nothing is recorded.") in methods
+
+
+def test_supported_rule_retains_last_state_when_unchecked(repo: Path) -> None:
+    registry = Registry(repo / "data/tt.duckdb")
+    family = load_family(family_path(repo, "F0001"))
+    last = START - timedelta(days=2)
+    lock_family(registry, repo, family.id, last - TICK)
+    record_verdict(registry, family, "supported", "dev", "supported", decided_at=last)
+    with registry._connection() as conn:
+        conn.execute(
+            "INSERT INTO forward_record VALUES ('F0001', 'v1', ?, ?, ?, 'S1', 'git')",
+            [last, '[{"value":true}]', last],
+        )
+        conn.execute(
+            "INSERT INTO forward_checks VALUES ('F0001', 'v1', ?, 'S1', 'ok', "
+            "NULL, NULL, NULL, NULL, 1, 0)",
+            [last],
+        )
+    supported = _section(_write(repo).read_text(), "Supported methods")
+    assert "Now ON (signal dated 2027-01-09)." in supported
+    assert "Not checked this week." in supported
+    assert "No change recorded" not in supported
+
+
+@pytest.mark.parametrize("supported", [False, True])
+def test_counts_failed_checks_even_after_recovery(repo: Path, supported: bool) -> None:
+    registry = Registry(repo / "data/tt.duckdb")
+    family = load_family(family_path(repo, "F0001"))
+    lock_family(registry, repo, family.id, START - TICK)
+    if supported:
+        record_verdict(registry, family, "supported", "dev", "supported", decided_at=START)
+    with registry._connection() as conn:
+        conn.executemany(
+            "INSERT INTO forward_checks VALUES ('F0001', 'v1', ?, 'S1', ?, "
+            "NULL, NULL, NULL, NULL, 0, 0)",
+            [(START + timedelta(days=day), "error" if day < 2 else "ok") for day in range(7)]
+            + [(END, "error")],
+        )
+    section = "Supported methods" if supported else "Unvalidated methods"
+    assert "2 of 7 checks failed this week." in _section(_write(repo).read_text(), section)
+
+
+def test_development_support_cannot_alert(repo: Path) -> None:
+    registry = Registry(repo / "data/tt.duckdb")
+    family = load_family(family_path(repo, "F0001"))
+    lock_family(registry, repo, family.id, START - TICK)
+    record_verdict(registry, family, "dev-run", "dev", "supported", decided_at=START)
+    supported = _section(_write(repo).read_text(), "Supported methods")
+    assert "Supported in development only, so it cannot alert (run dev-run)." in supported
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "recorded_at", "wording"),
+    [
+        (True, False, START + timedelta(days=2), "Old gap (gap detail)."),
+        (False, True, START + timedelta(days=2), "Waiting for new data (gap detail)."),
+        (
+            True,
+            True,
+            START + timedelta(days=2),
+            "Waiting for new data. An older gap also remains. gap detail.",
+        ),
+        (True, False, None, "Waiting for new data (gap detail)."),
+        (True, False, END, "Old gap (gap detail)."),
+    ],
+)
+def test_waiting_and_old_gaps(
+    repo: Path, old: bool, new: bool, recorded_at: datetime | None, wording: str
+) -> None:
+    registry = Registry(repo / "data/tt.duckdb")
+    lock_family(registry, repo, "F0002", START - TICK)
+    latest = START + timedelta(days=2)
+    with registry._connection() as conn:
+        if recorded_at is not None:
+            conn.execute(
+                "INSERT INTO forward_record VALUES ('F0002', 'v1', ?, ?, ?, 'S1', 'git')",
+                [latest, '[{"value":true}]', recorded_at],
+            )
+        conn.execute(
+            "INSERT INTO forward_checks VALUES ('F0002', 'v1', ?, 'S1', 'waiting', "
+            "'Waiting for gap detail', NULL, ?, ?, 0, 0)",
+            [
+                latest + 2 * TICK,
+                latest - TICK if old else latest + TICK,
+                latest + TICK if new else latest - TICK,
+            ],
+        )
+    assert wording in _section(_write(repo).read_text(), "Unvalidated methods")
+
+
+@pytest.mark.parametrize(
+    ("held", "filled", "wording"),
+    [
+        ((1, 1), (1,), "The held signal was recorded since."),
+        ((1, 3), (1, 3), "Held signals were recorded since. The next check shows any gap left."),
+        ((1, 3), (1,), "Waiting for new data (gap detail)."),
+        ((1, 3), (3,), "Old gap (gap detail)."),
+        ((1, 2), (1, 3), "Old gap (gap detail)."),
+    ],
+)
+def test_filled_gap_is_not_reported_as_a_gap(
+    repo: Path, held: tuple[int, int], filled: tuple[int, ...], wording: str
+) -> None:
+    registry = Registry(repo / "data/tt.duckdb")
+    lock_family(registry, repo, "F0002", START - TICK)
+    times = [START + timedelta(days=day) for day in held]
+    with registry._connection() as conn:
+        conn.execute(
+            "INSERT INTO forward_checks VALUES ('F0002', 'v1', ?, 'S1', 'waiting', "
+            "'Waiting for gap detail', NULL, ?, ?, 0, 0)",
+            [START + timedelta(days=5), *times],
+        )
+        for day in filled:
+            conn.execute(
+                "INSERT INTO forward_record VALUES ('F0002', 'v1', ?, ?, ?, 'S1', 'git')",
+                [START + timedelta(days=day), '[{"value":true}]', END],
+            )
+    unvalidated = _section(_write(repo).read_text(), "Unvalidated methods")
+    assert wording in unvalidated
+    assert ("gap detail" in unvalidated) == ("gap detail" in wording)
 
 
 def test_verdicts_states_checks_and_alerts(repo: Path) -> None:
@@ -193,6 +403,7 @@ def test_verdicts_states_checks_and_alerts(repo: Path) -> None:
         conn.executemany(
             "INSERT INTO forward_checks VALUES (?, ?, ?, 'S1', ?, ?, ?, ?, ?, ?, 0)",
             [
+                ("F0001", "v1", check, "ok", None, None, None, None, 1),
                 ("F0003", "v1", START, "error", "superseded-error", None, None, None, 0),
                 (
                     "F0003",
@@ -249,8 +460,10 @@ def test_verdicts_states_checks_and_alerts(repo: Path) -> None:
     assert "1 state recorded" in unvalidated
     assert f"Waiting for new data ({BTC}: missing daily bar for 2027-01-14)." in unvalidated
     assert "check failed" in unvalidated
-    assert f"Old gap ({BTC}: missing daily bar for 2027-01-13)." in unvalidated
-    assert unvalidated.count("Waiting for new data") == 1
+    assert (
+        f"Waiting for new data. An older gap also remains. {BTC}: missing daily bar for 2027-01-13."
+    ) in unvalidated
+    assert unvalidated.count("Waiting for new data") == 2
     assert "cannot tell" not in unvalidated
     assert _write(repo).read_text() == markdown
     assert all(
