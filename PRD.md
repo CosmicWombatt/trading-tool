@@ -246,7 +246,7 @@ Phase 3 is delivered as three milestones, each its own branch and pull request. 
 
 **3.3. Minimal dashboard and owner review.** One page with the three methods, their verdicts, scenarios and data age (FR-M1, FR-M2). Done when:
 
-- [ ] The page shows all three, with anything not `supported` labelled "unvalidated".
+- [x] The page shows all three, with anything not `supported` labelled "unvalidated".
 - [ ] The owner has worked through all three and confirms the workflow fits, and has chosen which families, if any, to confirm.
 
 ### Phase 4 — Remaining playbooks, monitoring and alerts
