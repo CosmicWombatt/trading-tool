@@ -17,9 +17,10 @@ import duckdb
 import typer
 
 from tt.access import DataAccess, load_holdout_settings
+from tt.alerts import ntfy, record, rules
 from tt.chartbook.resolve import resolve_scenarios
 from tt.chartbook.scenarios import ScenarioStore
-from tt.config import load_config
+from tt.config import load_config, load_secrets
 from tt.data_update import fetch_all
 from tt.paths import find_repo_root
 from tt.registry import Registry
@@ -52,6 +53,8 @@ dev = typer.Typer(help="Run hypothesis families on development data.")
 app.add_typer(dev, name="dev")
 scenarios = typer.Typer(help="Manage saved chart scenarios.")
 app.add_typer(scenarios, name="scenarios")
+alerts = typer.Typer(help="Record forward signals and send phone alerts.")
+app.add_typer(alerts, name="alerts")
 
 
 def _show_version(requested: bool) -> None:
@@ -540,6 +543,50 @@ def check() -> None:
         typer.echo("warnings: none")
     if any(pair["status"] == "fail" for pair in pairs):
         raise typer.Exit(1)
+
+
+@alerts.command("check")
+def alerts_check() -> None:
+    """Update the forward record and send any due alerts."""
+    root = _repo_root()
+    data_root = root / "data"
+    topic = load_secrets(root).ntfy_topic
+    try:
+        results = rules.check_alerts(
+            Registry(data_root / "tt.duckdb"), root, data_root, load_config(root), now, topic
+        )
+    except record.DirtyTreeError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from None
+    except duckdb.Error as error:
+        typer.echo(f"Could not check alerts ({type(error).__name__})", err=True)
+        raise typer.Exit(1) from None
+
+    for result in results:
+        forward = result.forward
+        detail = f" ({' '.join(forward.detail.splitlines())})" if forward.detail else ""
+        typer.echo(
+            f"{forward.family_id}/{forward.variant_id} recorded {forward.n_recorded}, "
+            f"{forward.status}{detail}, alert {result.delivery}"
+        )
+    if any(result.failed for result in results):
+        raise typer.Exit(1)
+
+
+@alerts.command("test")
+def alerts_test() -> None:
+    """Send one fixed test notification."""
+    topic = load_secrets(_repo_root()).ntfy_topic
+    if topic is None:
+        typer.echo(rules.MISSING_TOPIC, err=True)
+        raise typer.Exit(1)
+    try:
+        ntfy.send(topic, "Trading Tool", "Trading Tool test alert")
+    except ntfy.NtfyError as error:
+        outcome = "failed" if error.certain else "delivery is unconfirmed"
+        typer.echo(f"Test alert {outcome} ({error})", err=True)
+        raise typer.Exit(1) from None
+    typer.echo("Test alert sent")
 
 
 @scenarios.command()

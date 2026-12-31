@@ -112,6 +112,17 @@ _SCHEMA = """
         n_recorded INTEGER NOT NULL,
         n_changed INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS alerts (
+        family_id VARCHAR NOT NULL,
+        variant_id VARCHAR NOT NULL,
+        day DATE NOT NULL,
+        signal_at TIMESTAMPTZ NOT NULL,
+        state JSON NOT NULL,
+        status VARCHAR NOT NULL CHECK (status IN ('sending', 'sent', 'failed')),
+        created_at TIMESTAMPTZ NOT NULL,
+        sent_at TIMESTAMPTZ,
+        PRIMARY KEY (family_id, variant_id, day)
+    );
     CREATE TABLE IF NOT EXISTS holdout_events (
         family_id VARCHAR PRIMARY KEY,
         grant_id VARCHAR NOT NULL UNIQUE,

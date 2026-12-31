@@ -400,6 +400,8 @@ Each addition starts from a stated question and goes through the same validation
   - "One alert a day" counts UTC days. A change held back by that limit is sent the next day if it still holds.
   - The daily run is at 00:30 UTC (10:30 in Brisbane), after the BTC day and week close. If the computer is off, Windows runs it when it is next on.
   - `tt daily` is one command for the schedule, because chaining commands with `&&` would let one failure stop the rest. Failures are shown in its log and the report, never pushed to the phone (FR-M4).
+  - If it is unclear whether a message arrived, nothing more is sent for that rule that day; it may be repeated the next day.
+  - Open point: any change in a strategy's weight counts as a change of state, however small. A minimum change is set before the first strategy family is locked.
   - Forward verdicts are not computed in 4.1: there is nothing to score yet. Scoring scenarios comes in 4.4; scoring the other claim types waits until a locked rule has enough forward cases to meet its minimum.
   - Known limit: Dukascopy still refused on 2026-12-30 after a three-week gap, so pausing keeps the daily update fast but may not complete the metals history.
 - Phase order and Phase 2 split (owner, 2026-12-09): Phase 1c is built before Phase 2. Phase 2 is split into milestones 2.1–2.4 (§7).
