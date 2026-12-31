@@ -457,7 +457,7 @@ One instrument, long/flat, target weights in [0, 1], daily fills. Code: `engine/
 | `trades` | attempt_id, decision_at, fill_series, fill_bar_end, fill_price, price_type, weight_before, weight_after, traded, cost_bps, synthetic_fill, first_return |
 | `verdicts` | family_id, variant_id, stage (`dev`/`confirm`/`forward`), verdict, p_value, q_value, n_tests (size of the correction pool), effect, ci_low, ci_high, n_independent, deflated_sharpe, attempt_id, decided_at |
 | `forward_record` | family_id, variant_id, signal_at (primary key together), state (JSON), recorded_at, snapshot_id, git_commit (§8.1) |
-| `forward_checks` | family_id, variant_id, checked_at, snapshot_id, status (`ok`/`waiting`/`error`), detail, complete_through (the time up to which every input had been downloaded), n_recorded, n_changed |
+| `forward_checks` | family_id, variant_id, checked_at, snapshot_id, status (`ok`/`waiting`/`error`), detail, complete_through (the time up to which every input had been downloaded), held_from and held_to (the earliest and latest signal times held back, null when none), n_recorded, n_changed |
 | `alerts` | family_id, variant_id, day (primary key together), signal_at, state, status (`sending`/`sent`/`failed`), created_at, sent_at |
 | `scenarios`, `scenario_branches`, `anchors`, `scenario_signals`, `scenario_resolutions` | §5.2, §5.3 |
 | `holdout_events` | family_id (unique), grant_id, secret_sha256, opened_at, attempt_ids |
