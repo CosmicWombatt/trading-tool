@@ -46,6 +46,8 @@ from tt.chartbook.scenarios import (
     ScenarioStore,
 )
 from tt.config import Config, load_config
+from tt.dashboard import methods
+from tt.dashboard.methods import expiry_date as _expiry_date
 from tt.paths import find_repo_root
 from tt.registry import Registry
 from tt.registry.families import FamilyError, family_path, load_family
@@ -142,10 +144,6 @@ def end_of_day_utc(day: date) -> datetime:
 
 def _expiry_at(day: date) -> datetime:
     return datetime.combine(day + timedelta(days=1), time.min, tzinfo=UTC)
-
-
-def _expiry_date(expiry: datetime) -> date:
-    return (expiry.astimezone(UTC) - timedelta(microseconds=1)).date()
 
 
 def as_of_for_date(day: date, bars: pl.DataFrame) -> datetime:
@@ -803,22 +801,10 @@ def _draw(
 
 def _replay_verdict(root: Path, access: DataAccess, choice: OverlayChoice) -> str:
     try:
-        family = load_family(family_path(root, choice.family_id))
-        variant = next((item for item in family.variants if item.id == choice.variant_id), None)
-        if (
-            variant is not None
-            and variant.params == choice.params
-            and family.signal == choice.signal
-            and family.timeframe == choice.timeframe
-            and family.outcome["series"] == choice.series_id
-            and family.outcome.get("max_bars") == choice.horizon_bars
-            and family.outcome.get("confirm_within_bars") == choice.confirm_bars
-        ):
-            reader = RegistryReader(Registry(access.data_root / "tt.duckdb"), access.mode)
-            return overlay_label(reader, family, variant)
-    except (FamilyError, DuckDBError, OSError):
-        pass
-    return "unvalidated"
+        reader = RegistryReader(Registry(access.data_root / "tt.duckdb"), access.mode)
+        return methods.saved_signal_verdict(root, reader, choice)
+    except (DuckDBError, OSError):
+        return "unvalidated"
 
 
 def _replay(root: Path, config: Config, store: ScenarioStore, log_scale: bool) -> None:
@@ -896,7 +882,8 @@ def _replay(root: Path, config: Config, store: ScenarioStore, log_scale: bool) -
 
 def render() -> None:
     st.session_state.update(st.session_state.pop("hidden_draw_widgets", {}))
-    st.title("Chartbook")
+    is_methods = st.session_state.get("mode", "Draw") == "Methods"
+    st.set_page_config(layout="wide" if is_methods else "centered")
     root = find_repo_root(Path.cwd())
     data_root = root / "data"
     config = load_config(root)
@@ -905,12 +892,18 @@ def render() -> None:
     )
     with st.sidebar:
         draw_controls = st.container()
-        log_scale = st.checkbox("Log scale", value=True, key="log_scale")
-        mode = st.radio("Mode", ("Draw", "Replay"), key="mode")
-    if mode == "Replay":
+        log_scale = st.checkbox("Log scale", value=True, key="log_scale", disabled=is_methods)
+        mode = st.radio("Mode", ("Draw", "Replay", "Methods"), key="mode")
+    if mode != "Draw":
         # Keep Draw widgets across the switch without opening the current snapshot.
         _remember_widgets(("series", "timeframe", "overlay_method", "as_of_date"))
         _remember_widgets([_field(name) for name in _FORM_FIELDS])
+    if mode == "Methods":
+        methods.render(root, config, store, now())
+        return
+
+    st.title("Chartbook")
+    if mode == "Replay":
         if (data_root / "tt.duckdb").is_file():
             _replay(root, config, store, log_scale)
         else:

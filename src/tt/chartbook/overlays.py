@@ -12,8 +12,8 @@ from tt.calendar import nth_bar_after
 from tt.config import Config
 from tt.detect.cycle import CONFIRMATION_BARS, cycle_low_15d
 from tt.playbooks.check import realised_price_by_bar
-from tt.registry.families import Family, Variant, load_family, trial_sha256
-from tt.registry.reads import RegistryReader
+from tt.registry.families import Family, Variant, load_family
+from tt.registry.reads import RegistryReader, current_verdict
 from tt.signals import SIGNALS, SignalError, compute_signal, load_inputs
 
 _RANGE_RECLAIM = "donalt.range_reclaim@1"
@@ -228,22 +228,9 @@ def build_overlay(
 
 def overlay_label(reader: RegistryReader, family: Family, variant: Variant) -> str:
     """Label the latest verdict of the highest visible stage for this trial."""
-    attempts = reader.runs(family.id).filter(
-        (pl.col("variant_id") == variant.id)
-        & (pl.col("trial_sha256") == trial_sha256(family, variant))
-    )
-    verdicts = (
-        reader.verdicts(family.id)
-        .filter(pl.col("variant_id") == variant.id)
-        .join(attempts.select("attempt_id"), on="attempt_id", how="semi")
-        .with_columns(
-            priority=pl.col("stage").replace_strict({"dev": 0, "confirm": 1, "forward": 2})
-        )
-        .sort("priority", "decided_at", "attempt_id")
-    )
-    if verdicts.is_empty():
+    verdict = current_verdict(reader, family, variant)
+    if verdict is None:
         return "unvalidated"
-    stage, verdict = verdicts.select("stage", "verdict").row(-1)
-    if verdict == "supported":
-        return f"supported ({stage})"
-    return f"unvalidated ({stage}: {verdict.replace('_', ' ')})"
+    if verdict.verdict == "supported":
+        return f"supported ({verdict.stage})"
+    return f"unvalidated ({verdict.stage}: {verdict.verdict.replace('_', ' ')})"

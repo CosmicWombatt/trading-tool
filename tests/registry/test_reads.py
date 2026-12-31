@@ -1,12 +1,14 @@
 from datetime import UTC, date, datetime
 from pathlib import Path
+from shutil import copytree
 
 import pytest
+from chartbook.test_overlays import mark_confirmed, record_verdict
 from registry.conftest import DEV_START
 
 from tt.registry import Registry
-from tt.registry.families import lock_family
-from tt.registry.reads import RegistryReader
+from tt.registry.families import family_path, load_family, lock_family
+from tt.registry.reads import RegistryReader, current_verdict
 from tt.registry.runs import Runner, execute
 
 
@@ -105,3 +107,31 @@ def test_registry_read_modes(registry: Registry, run_repo: Path, count_runner: R
 
     with pytest.raises(ValueError):
         RegistryReader(registry, "confirm")
+
+
+def test_current_verdict_uses_highest_visible_stage_and_current_trial(
+    tmp_path: Path, registry: Registry
+) -> None:
+    copytree(Path(__file__).parents[2] / "config", tmp_path / "config", dirs_exist_ok=True)
+    family = load_family(family_path(tmp_path, "F0003"))
+    variant = family.variants[0]
+    live = RegistryReader(registry, "live")
+    dev = RegistryReader(registry, "dev")
+    now = datetime(2026, 12, 9, tzinfo=UTC)
+    lock_family(registry, tmp_path, family.id, now)
+
+    record_verdict(registry, family, "old", "dev", "supported", trial="old")
+    assert current_verdict(live, family, variant) is None
+    record_verdict(registry, family, "dev", "dev", "supported")
+    record_verdict(registry, family, "confirm", "confirm", "not_supported", decided_at=now)
+    verdict = current_verdict(live, family, variant)
+    assert verdict is not None and verdict.attempt_id == "dev"
+    mark_confirmed(registry)
+    verdict = current_verdict(live, family, variant)
+    assert verdict is not None and verdict.attempt_id == "confirm"
+
+    record_verdict(registry, family, "forward", "forward", "supported", decided_at=now)
+    verdict = current_verdict(live, family, variant)
+    assert verdict is not None and verdict.attempt_id == "forward"
+    verdict = current_verdict(dev, family, variant)
+    assert verdict is not None and verdict.attempt_id == "dev"

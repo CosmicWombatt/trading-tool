@@ -12,6 +12,7 @@ from tt.chartbook.scenarios import (
     Anchor,
     Branch,
     Invalidation,
+    Resolution,
     Scenario,
     ScenarioSignal,
     ScenarioStore,
@@ -391,3 +392,32 @@ def test_save_refuses_invalid_level_side_or_window(
     with pytest.raises(ValueError, match=message):
         store.save(replace(scenario, anchors=anchors, branches=(branch,)))
     _assert_refused_without_write(store, scenario, tmp_path / "tt.duckdb")
+
+
+def test_resolutions_are_keyed_by_scenario_and_branch_in_utc(
+    store: ScenarioStore, scenario: Scenario
+) -> None:
+    assert store.resolutions() == {}
+    first = store.save(scenario)
+    second = store.save(scenario)
+    local = timezone(timedelta(hours=10))
+    start = datetime(2026, 12, 20, 10, tzinfo=local)
+    result = Resolution(
+        "target_hit",
+        "1d",
+        start,
+        start + timedelta(days=1),
+        42000.25,
+        "S2",
+        start + timedelta(days=2),
+    )
+    expired = replace(result, outcome="expired")
+    assert store.record_resolution(first, 1, result)
+    assert store.record_resolution(second, 0, expired)
+
+    saved = store.resolutions()
+    assert saved == {(first, 1): result, (second, 0): expired}
+    for resolution in saved.values():
+        assert resolution.bar_start.tzinfo is UTC
+        assert resolution.bar_end.tzinfo is UTC
+        assert resolution.resolved_at.tzinfo is UTC
