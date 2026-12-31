@@ -568,3 +568,37 @@ class ScenarioStore:
             connection.execute(_SCHEMA)
             rows = connection.execute(_SELECT_SCENARIOS + f" ORDER BY {_ID_NUMBER}").fetchall()
             return [_read_scenario(connection, row) for row in rows]
+
+    def resolutions(self) -> dict[tuple[str, int], Resolution]:
+        """Return recorded branch results, including the defining bar in UTC."""
+        with self._connection() as connection:
+            connection.execute(_SCHEMA)
+            rows = connection.execute(
+                """
+                SELECT scenario_id, branch_position, outcome, timeframe,
+                       bar_start, bar_end, price, snapshot_id, resolved_at
+                FROM scenario_resolutions ORDER BY scenario_id, branch_position
+                """
+            ).fetchall()
+        return {
+            (scenario_id, position): Resolution(
+                outcome,
+                timeframe,
+                start.astimezone(UTC),
+                end.astimezone(UTC),
+                price,
+                snapshot_id,
+                resolved_at.astimezone(UTC),
+            )
+            for (
+                scenario_id,
+                position,
+                outcome,
+                timeframe,
+                start,
+                end,
+                price,
+                snapshot_id,
+                resolved_at,
+            ) in rows
+        }

@@ -3,6 +3,8 @@
 import polars as pl
 
 from tt.registry import Registry
+from tt.registry.families import Family, Variant, trial_sha256
+from tt.registry.runs import Verdict
 
 # Use the database's column types even when a result is empty or a column is all NULL.
 _COLUMN_TYPES: dict[str, pl.DataType | type[pl.DataType]] = {
@@ -95,3 +97,23 @@ class RegistryReader:
             family_id,
             family_id,
         )
+
+
+def current_verdict(reader: RegistryReader, family: Family, variant: Variant) -> Verdict | None:
+    """Return the latest verdict at the highest visible stage for the current trial."""
+    attempts = reader.runs(family.id).filter(
+        (pl.col("variant_id") == variant.id)
+        & (pl.col("trial_sha256") == trial_sha256(family, variant))
+    )
+    verdicts = (
+        reader.verdicts(family.id)
+        .filter(pl.col("variant_id") == variant.id)
+        .join(attempts.select("attempt_id"), on="attempt_id", how="semi")
+        .with_columns(
+            priority=pl.col("stage").replace_strict({"dev": 0, "confirm": 1, "forward": 2})
+        )
+        .sort("priority", "decided_at", "attempt_id")
+    )
+    if verdicts.is_empty():
+        return None
+    return Verdict(**verdicts.drop("priority").row(-1, named=True))
