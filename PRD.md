@@ -1,6 +1,6 @@
 # Trading Tool — Product Requirements
 
-Status: v0.3.11, 2026-12-31 (Phase 3.2 criteria met; Phase 3.2 chart and scenario rules in §8; Phase 3.1 evidence thresholds in §8; Phase 3 split into milestones, method definitions in §8; Phase 2.4 verdict rules in §8; Phase 2.3 comparator rules in §8; Phase 2.2 simulator rules in §8; Phase 2.1 holdout rules in §8; Phase 2 split into milestones; Phase 1b.2 timing rules in §8; Phase 1b split into milestones; v0.3 revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
+Status: v0.3.12, 2026-12-31 (Phase 3.3 Methods page rules in §8; Phase 3.2 criteria met; Phase 3.2 chart and scenario rules in §8; Phase 3.1 evidence thresholds in §8; Phase 3 split into milestones, method definitions in §8; Phase 2.4 verdict rules in §8; Phase 2.3 comparator rules in §8; Phase 2.2 simulator rules in §8; Phase 2.1 holdout rules in §8; Phase 2 split into milestones; Phase 1b.2 timing rules in §8; Phase 1b split into milestones; v0.3 revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
 
 ## 1. Purpose
 
@@ -343,6 +343,11 @@ Each addition starts from a stated question and goes through the same validation
   - Known limit: signals issued from 2026 onward are computed from all earlier prices, so a cycle window uses cycle lengths from 2022–2025 and a January 2026 range reclaim uses late-2025 highs and lows. The 2022–2025 items themselves stay hidden.
   - Known limit, gold and silver: method overlays are built for BTC. Before a gold or silver family gets one, two things need handling: a spot daily bar that starts on a Monday also holds the weekend, so a window starting there would be drawn up to two days late, and a signal on the first weekly bar (2002-12-30) falls before the calendar starts and would stop the overlay.
   - Trendlines and points still cannot be drawn on the page (FR-C2); they come when a method needs them.
+- Methods page (Phase 3.3, plan approved by the owner 2026-12-31; rules in ARCHITECTURE.md §8):
+  - It is a third view beside Draw and Replay in the same app, which still opens on Draw. Switching views keeps an unsaved scenario form. Separate pages can come with the full dashboard in Phase 4.
+  - A variant with a `supported` verdict is listed under "Supported"; every other variant, including one never run, is under "Unvalidated". One method can therefore appear in both. A verdict counts only for the variant's current definition, as on the chart.
+  - The page does not show what an unvalidated method says today. Its signals stay on the chart, labelled. The current state of supported methods (FR-M1) comes in Phase 4, because none is supported yet.
+  - Data age is shown twice: for the whole snapshot, by the existing stale rule, and for each method's own data. A failed gold or silver download makes the snapshot stale without affecting the BTC methods, and the page has to make that difference visible.
 - Phase order and Phase 2 split (owner, 2026-12-09): Phase 1c is built before Phase 2. Phase 2 is split into milestones 2.1–2.4 (§7).
 - Resolved 2026-11-29: development and running happen locally on Windows, in WSL (Ubuntu) via VS Code; Codex and Claude Code run there.
 - Chartbook as-of time (Phase 1c, owner 2026-12-09): every scenario stores a chart as-of time, the moment the chart is cut off at. It defaults to the latest bar; the owner may choose a past date to study history. The chart and replay show only bars published by then (`available_at` at or before the as-of time), so an unfinished bar never shows its final close. As-of times inside the holdout (2022-01-01 to 2025-12-31) are refused, so no scenario is drawn on holdout data; replay of an earlier scenario may step into the holdout for viewing, and scoring rules for that come in Phases 2 and 3.

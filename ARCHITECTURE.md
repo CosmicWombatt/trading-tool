@@ -1,6 +1,6 @@
 # Trading Tool — Architecture
 
-Status: v0.3.7, 2026-12-30 (Phase 3.2 overlays, scenarios from signals and resolution in §5; Phase 3.1 range reclaim example in §7.2; Phase 2.4 signal interface in §6.1, state-filter p-value in §7.3, trials in §7.5, verdicts and walk-forward in §7.6, synthetic suite in §10; Phase 2.1 access boundaries, family checks and registry rules in §7; session bars, folding and source releases in §4.5 and §4.7; observations and release rules in §4.5; Phase 1b design calls in §4; v0.3 revised after external review of v0.2). Read with PRD.md. Phases 1–3 are specified in detail; later phases are outlined and will be refined when reached.
+Status: v0.3.8, 2026-12-31 (Phase 3.3 Methods page in §8; Phase 3.2 overlays, scenarios from signals and resolution in §5; Phase 3.1 range reclaim example in §7.2; Phase 2.4 signal interface in §6.1, state-filter p-value in §7.3, trials in §7.5, verdicts and walk-forward in §7.6, synthetic suite in §10; Phase 2.1 access boundaries, family checks and registry rules in §7; session bars, folding and source releases in §4.5 and §4.7; observations and release rules in §4.5; Phase 1b design calls in §4; v0.3 revised after external review of v0.2). Read with PRD.md. Phases 1–3 are specified in detail; later phases are outlined and will be refined when reached.
 
 ## 1. Overview
 
@@ -493,6 +493,11 @@ A variant whose run failed gets no verdict; it is reported as an error.
 ## 8. Outputs (Phases 3–5)
 
 - **Dashboard** (`tt dashboard`): Chartbook (draw, save, replay), Overview (supported rules' current state, open scenarios, data freshness), Evidence (scorecards by claim and stage), Intermarket and Macro, Unvalidated (labelled).
+- **Methods page (Phase 3.3)**, the first part of Overview, Evidence and Unvalidated in one view of the same app. `src/tt/report/methods.py` gathers what it shows, without Streamlit, so the weekly report can use the same code; `src/tt/dashboard/methods.py` draws it. It reads the registry and data in `live` mode.
+  - *Data age*: `store.snapshot.status` for the whole snapshot (§4.6). For each input series of each method, the end date of its newest data (the bar's or observation period's last day) and whether its latest fetch failed.
+  - *Methods*: every family file, split by variant into "Supported" and "Unvalidated". The verdict is chosen by the overlay rule of §5.1, from one shared function. Each variant shows verdict, stage, effect and interval beside the family's minimum effect, q-value and number of tests, independent cases beside the minimum, and run id. A family file that differs from the one its run used is flagged, because the thresholds beside the verdict may have changed.
+  - *Scenarios*: grouped by the family of the signal they started from, the rest under "Other". Each branch shows its invalidation and targets as prices, expiry, and state: its recorded result (with bar, price and snapshot), else "practice, replay only" (§5.3), else open. An open branch past its expiry points to `tt scenarios resolve`. The page never resolves anything itself.
+  - A family file that cannot be read, or a locked one that changed, shows its error in place of its verdicts and the other methods still appear. A database in use by another command shows a message.
 - **Weekly report** (`tt report weekly`).
 - **Alerts** (`tt alerts check`): live mode; ntfy message when a locked, supported rule changes state; one per rule per day.
 - **MCP server** (`tt mcp`): `get_series`, `list_signals`, `describe_regime`, `run_dev`, `list_results`, `get_run`, `render_chart`, `save_scenario`, `list_scenarios`. No confirm-mode tool.
