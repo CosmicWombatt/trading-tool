@@ -259,12 +259,12 @@ Phase 4 is delivered as six milestones, each its own branch and pull request (ow
 
 **4.1. Monitoring.** `tt setup`, `tt alerts check`, `tt alerts test`, `tt report weekly`, `tt daily`, the forward record and the daily schedule (FR-M3, FR-M4, FR-M5). Rules in §8 and ARCHITECTURE.md §8.1. Done when:
 
-- [ ] Every variant of a locked family has its state recorded once per signal time after the lock; a second check on the same data adds no states, and a state that later data would change is counted, not overwritten.
-- [ ] On simulated data, a rule supported at `confirm` or `forward` sends one message per state change and at most one a day. Rules that are unlocked, unsupported or supported only in dev never send one.
+- [x] Every variant of a locked family has its state recorded once per signal time after the lock; a second check on the same data adds no states, and a state that later data would change is counted, not overwritten.
+- [x] On simulated data, a rule supported at `confirm` or `forward` sends one message per state change and at most one a day. Rules that are unlocked, unsupported or supported only in dev never send one.
 - [ ] The ntfy topic appears in no URL, log, database row or message (test), and `tt alerts test` reaches the owner's phone.
-- [ ] `tt report weekly` writes the report for the last complete week; every evaluation figure carries its run id, and unvalidated methods are labelled without their current state.
-- [ ] `tt daily` runs the update, scenario resolution, alerts and report in order; a failed step does not stop the others and is shown in the log and the exit code.
-- [ ] When Dukascopy refuses, one update makes at most one series wait for it, and later updates leave it alone for three days while still showing it as failing.
+- [x] `tt report weekly` writes the report for the last complete week; every evaluation figure carries its run id, and unvalidated methods are labelled without their current state.
+- [x] `tt daily` runs the update, scenario resolution, alerts and report in order; a failed step does not stop the others and is shown in the log and the exit code.
+- [x] When Dukascopy refuses, one update makes at most one series wait for it, and later updates leave it alone for three days while still showing it as failing.
 - [ ] `tt setup` reports what is missing and prints the Windows schedule command, and the scheduled task has run once on the owner's computer.
 
 **4.2. Indicators.** One shared way to draw a method's lines, states and events, then the Cowen and Severino indicators and the MVRV line (FR-C1, FR-S1, FR-S2, FR-S3). Done when:
