@@ -1,6 +1,6 @@
 # Trading Tool — Product Requirements
 
-Status: v0.3.12, 2026-12-31 (Phase 3.3 Methods page rules in §8; Phase 3.2 criteria met; Phase 3.2 chart and scenario rules in §8; Phase 3.1 evidence thresholds in §8; Phase 3 split into milestones, method definitions in §8; Phase 2.4 verdict rules in §8; Phase 2.3 comparator rules in §8; Phase 2.2 simulator rules in §8; Phase 2.1 holdout rules in §8; Phase 2 split into milestones; Phase 1b.2 timing rules in §8; Phase 1b split into milestones; v0.3 revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
+Status: v0.3.13, 2026-12-31 (Phase 3 complete; Phase 3.3 Methods page rules and owner review in §8; Phase 3.2 criteria met; Phase 3.2 chart and scenario rules in §8; Phase 3.1 evidence thresholds in §8; Phase 3 split into milestones, method definitions in §8; Phase 2.4 verdict rules in §8; Phase 2.3 comparator rules in §8; Phase 2.2 simulator rules in §8; Phase 2.1 holdout rules in §8; Phase 2 split into milestones; Phase 1b.2 timing rules in §8; Phase 1b split into milestones; v0.3 revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
 
 ## 1. Purpose
 
@@ -225,10 +225,10 @@ Phase 2 is delivered as four milestones, each its own branch and pull request. P
 
 Each example produces a saved chart setup, a reproducible replay, and a verdict against its own comparator, through dev and (owner's choice) confirm:
 
-- [ ] Weekly range reclaim (DonAlt style, BTC), an event claim.
-- [ ] Cycle-low window (Camel Finance style), a timing-window claim.
-- [ ] BTC cost-basis filter (Check style), a state-filter claim, using the actual metric if it passed §4.3, otherwise a separately named substitute.
-- [ ] Minimal dashboard shows the three, their scenarios and verdicts; the owner confirms the workflow fits how he wants to analyse before Phase 4.
+- [x] Weekly range reclaim (DonAlt style, BTC), an event claim.
+- [x] Cycle-low window (Camel Finance style), a timing-window claim.
+- [x] BTC cost-basis filter (Check style), a state-filter claim, using the actual metric if it passed §4.3, otherwise a separately named substitute.
+- [x] Minimal dashboard shows the three, their scenarios and verdicts; the owner confirms the workflow fits how he wants to analyse before Phase 4.
 
 Phase 3 is delivered as three milestones, each its own branch and pull request. All three examples use BTC. Phase 3 is done when 3.3 merges and every criterion above holds. The method definitions are in §8.
 
@@ -247,7 +247,7 @@ Phase 3 is delivered as three milestones, each its own branch and pull request. 
 **3.3. Minimal dashboard and owner review.** One page with the three methods, their verdicts, scenarios and data age (FR-M1, FR-M2). Done when:
 
 - [x] The page shows all three, with anything not `supported` labelled "unvalidated".
-- [ ] The owner has worked through all three and confirms the workflow fits, and has chosen which families, if any, to confirm.
+- [x] The owner has worked through all three and confirms the workflow fits, and has chosen which families, if any, to confirm.
 
 ### Phase 4 — Remaining playbooks, monitoring and alerts
 
@@ -271,7 +271,7 @@ Each addition starts from a stated question and goes through the same validation
 - The owner has seen 2022–2025 markets. The holdout guards against automated tuning, not against hypotheses inspired by memory of that period; families note when an idea came from recent observation.
 - Free daily metals spot sources are thin; Phase 1a may find only tradable ETF series qualify, in which case spot analysis may use ETF-derived series, labelled.
 - Phase 1a (2026-11-30, `docs/sources.md`): no free daily source for gold, silver or the ASX 200 passes §4.3. Resolved by the owner 2026-11-30, knowingly accepting the terms risk for personal use: gold and silver spot from Dukascopy (scripted, throttled; manual export of the same Dukascopy data if scripted access is blocked); GLD, SLV and IAU tradable closes and COMEX futures context from Yahoo; ASX 200 from Yahoo `^AXJO`. History and daily updates for one series come from the same vendor. Joining two vendors into one series is a splice: it gets its own series id and a recorded alignment rule.
-- Camel Finance and Severino workflows are specified from the review and public material; the owner to confirm they match how he reads them.
+- The Severino workflow is specified from the review and public material; the owner to confirm it matches how he reads it. The Camel Finance cycle-low method matches (owner, 2026-12-31).
 - Cross-check tolerance default 0.5% on aligned closes.
 - Phase 1b split into milestones 1b.1–1b.3 (owner, 2026-11-30). Gold and silver daily bar boundaries and the Coin Metrics licence are decided in 1b.3.
 - Metals, ASX 200 and on-chain (1b.3, owner 2026-12-07; rules in ARCHITECTURE.md §4.5 and §4.7):
@@ -348,6 +348,7 @@ Each addition starts from a stated question and goes through the same validation
   - A variant with a `supported` verdict is listed under "Supported"; every other variant, including one never run, is under "Unvalidated". One method can therefore appear in both. A verdict counts only for the variant's current definition, as on the chart.
   - The page does not show what an unvalidated method says today. Its signals stay on the chart, labelled. The current state of supported methods (FR-M1) comes in Phase 4, because none is supported yet.
   - Data age is shown twice: for the whole snapshot, by the existing stale rule, and for each method's own data. A failed gold or silver download makes the snapshot stale without affecting the BTC methods, and the page has to make that difference visible.
+- Phase 3 owner review (owner, 2026-12-31): the workflow fits. No family is confirmed, because development supports none of the five variants. F0001, F0002 and F0003 stay unlocked and none has used the 2022–2025 holdout.
 - Phase order and Phase 2 split (owner, 2026-12-09): Phase 1c is built before Phase 2. Phase 2 is split into milestones 2.1–2.4 (§7).
 - Resolved 2026-11-29: development and running happen locally on Windows, in WSL (Ubuntu) via VS Code; Codex and Claude Code run there.
 - Chartbook as-of time (Phase 1c, owner 2026-12-09): every scenario stores a chart as-of time, the moment the chart is cut off at. It defaults to the latest bar; the owner may choose a past date to study history. The chart and replay show only bars published by then (`available_at` at or before the as-of time), so an unfinished bar never shows its final close. As-of times inside the holdout (2022-01-01 to 2025-12-31) are refused, so no scenario is drawn on holdout data; replay of an earlier scenario may step into the holdout for viewing, and scoring rules for that come in Phases 2 and 3.
