@@ -109,6 +109,8 @@ _SCHEMA = """
         status VARCHAR NOT NULL CHECK (status IN ('ok', 'waiting', 'error')),
         detail VARCHAR,
         complete_through TIMESTAMPTZ,
+        held_from TIMESTAMPTZ,
+        held_to TIMESTAMPTZ,
         n_recorded INTEGER NOT NULL,
         n_changed INTEGER NOT NULL
     );

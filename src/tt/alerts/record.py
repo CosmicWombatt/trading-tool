@@ -48,6 +48,8 @@ class RuleCheck:
     status: Literal["ok", "waiting", "error"] = "ok"
     detail: str | None = None
     complete_through: datetime | None = None
+    held_from: datetime | None = None
+    held_to: datetime | None = None
     n_changed: int = 0
     recorded: tuple[ForwardRow, ...] = ()
 
@@ -151,7 +153,7 @@ def _states(output: pl.DataFrame) -> dict[datetime, str]:
 
 def _insert_check(conn: DuckDBPyConnection, check: RuleCheck) -> None:
     conn.execute(
-        "INSERT INTO forward_checks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO forward_checks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
             check.family_id,
             check.variant_id,
@@ -160,6 +162,8 @@ def _insert_check(conn: DuckDBPyConnection, check: RuleCheck) -> None:
             check.status,
             check.detail,
             check.complete_through,
+            check.held_from,
+            check.held_to,
             check.n_recorded,
             check.n_changed,
         ],
@@ -194,12 +198,13 @@ def _record_states(
         recorded = tuple(row for row in candidates if row.signal_at not in existing)
         changed = sum(states.get(stamp) != state for stamp, state in existing.items())
         check = replace(check, recorded=recorded, n_changed=changed)
-        reasons = dict.fromkeys(
-            reason for stamp, gaps in pending.items() if stamp not in existing for reason in gaps
-        )
-        if reasons:
+        held = {stamp: gaps for stamp, gaps in pending.items() if stamp not in existing}
+        if held:
+            reasons = dict.fromkeys(reason for gaps in held.values() for reason in gaps)
             detail = _redact_detail("Waiting for " + ". ".join(reasons), secrets)
-            check = replace(check, status="waiting", detail=detail)
+            check = replace(
+                check, status="waiting", detail=detail, held_from=min(held), held_to=max(held)
+            )
         if recorded:
             conn.execute(
                 "INSERT INTO forward_record "

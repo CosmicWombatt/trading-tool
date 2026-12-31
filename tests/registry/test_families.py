@@ -431,7 +431,7 @@ def test_registry_schema_coexists_with_scenario_store(tmp_path: Path) -> None:
         "forward_record": "family_id variant_id signal_at state recorded_at snapshot_id git_commit",
         "forward_checks": (
             "family_id variant_id checked_at snapshot_id status detail complete_through "
-            "n_recorded n_changed"
+            "held_from held_to n_recorded n_changed"
         ),
         "holdout_events": "family_id grant_id opened_at attempt_ids secret_sha256",
     }
@@ -443,6 +443,14 @@ def test_registry_schema_coexists_with_scenario_store(tmp_path: Path) -> None:
                 [table],
             ).fetchall()
             assert [column for (column,) in rows] == columns.split(), table
+        assert connection.execute(
+            "SELECT column_name, data_type, is_nullable FROM information_schema.columns "
+            "WHERE table_name = 'forward_checks' AND column_name IN ('held_from', 'held_to') "
+            "ORDER BY ordinal_position"
+        ).fetchall() == [
+            ("held_from", "TIMESTAMP WITH TIME ZONE", "YES"),
+            ("held_to", "TIMESTAMP WITH TIME ZONE", "YES"),
+        ]
         assert connection.execute(
             "SELECT column_name FROM information_schema.columns "
             "WHERE table_name = 'trades' AND is_nullable = 'YES'"

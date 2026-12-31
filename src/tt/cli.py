@@ -37,6 +37,7 @@ from tt.registry.runs import (
     replay,
 )
 from tt.registry.verdicts import write_dev_verdicts
+from tt.report.weekly import write_weekly
 from tt.sources.http import HttpClient, redact_error
 from tt.store import snapshot
 from tt.validate.deflated import deflated_sharpe
@@ -55,6 +56,8 @@ scenarios = typer.Typer(help="Manage saved chart scenarios.")
 app.add_typer(scenarios, name="scenarios")
 alerts = typer.Typer(help="Record forward signals and send phone alerts.")
 app.add_typer(alerts, name="alerts")
+report = typer.Typer(help="Write market monitoring reports.")
+app.add_typer(report, name="report")
 
 
 def _show_version(requested: bool) -> None:
@@ -587,6 +590,18 @@ def alerts_test() -> None:
         typer.echo(f"Test alert {outcome} ({error})", err=True)
         raise typer.Exit(1) from None
     typer.echo("Test alert sent")
+
+
+@report.callback()
+def _reports() -> None:
+    """Write market monitoring reports."""
+
+
+@report.command()
+def weekly() -> None:
+    """Write a Markdown report for the last complete UTC week."""
+    root = _repo_root()
+    typer.echo(write_weekly(root, load_config(root), now()))
 
 
 @scenarios.command()

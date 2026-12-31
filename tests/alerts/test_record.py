@@ -271,8 +271,8 @@ def test_weekly_states_once_and_reopening_preserves_rows(
     )
     assert work.rows("forward_record") == expected
     assert work.rows("forward_checks") == [
-        ("F0001", "v1", NOW, "S1", "ok", None, FETCHED, 0, 0),
-        ("F0001", "v1", NOW, "S1", "ok", None, FETCHED, 2, 0),
+        ("F0001", "v1", NOW, "S1", "ok", None, FETCHED, None, None, 0, 0),
+        ("F0001", "v1", NOW, "S1", "ok", None, FETCHED, None, None, 2, 0),
     ]
 
 
@@ -290,6 +290,9 @@ def test_waits_for_each_inputs_newest_fetch(
     (check,) = work.check()
     assert check.status == "waiting"
     assert check.complete_through == lag
+    held = (THIRD if lag else SECOND, THIRD)
+    assert (check.held_from, check.held_to) == held
+    assert work.rows("forward_checks")[0][7:9] == held
     assert check.detail is not None and COINBASE in check.detail and BITSTAMP not in check.detail
     assert [row.signal_at for row in check.recorded] == ([SECOND] if lag else [])
 
@@ -299,6 +302,8 @@ def test_waits_for_each_inputs_newest_fetch(
     (check,) = work.check(later)
     assert check.status == "ok"
     assert check.complete_through == FETCHED
+    assert (check.held_from, check.held_to) == (None, None)
+    assert work.rows("forward_checks")[-1][7:9] == (None, None)
     assert check.n_recorded == (1 if lag else 2)
     assert check.n_changed == 0
     assert [(row[2], row[4], row[5]) for row in work.rows("forward_record")] == [
@@ -740,6 +745,7 @@ def test_check_insert_failure_rolls_back_variant_rows(
             CREATE OR REPLACE TABLE forward_checks (
                 family_id VARCHAR, variant_id VARCHAR, checked_at TIMESTAMPTZ, snapshot_id VARCHAR,
                 status VARCHAR, detail VARCHAR, complete_through TIMESTAMPTZ,
+                held_from TIMESTAMPTZ, held_to TIMESTAMPTZ,
                 n_recorded INTEGER CHECK (variant_id <> 'v1' OR n_recorded = 0),
                 n_changed INTEGER
             )
@@ -749,6 +755,8 @@ def test_check_insert_failure_rolls_back_variant_rows(
     assert (passed.status, passed.n_recorded) == ("ok", 2)
     assert [row[1] for row in work.rows("forward_record")] == ["v2", "v2"]
     assert [row[4] for row in work.rows("forward_checks")] == ["error", "ok"]
+    assert [(item.held_from, item.held_to) for item in (failed, passed)] == [(None, None)] * 2
+    assert [row[7:9] for row in work.rows("forward_checks")] == [(None, None)] * 2
 
 
 @pytest.mark.parametrize("unreadable", [False, True], ids=["old-claim-type", "unreadable"])
@@ -849,6 +857,23 @@ def test_daily_gap_leaves_only_its_own_week_waiting(
     assert check.status == "waiting" and check.detail
     assert BITSTAMP in check.detail and "2027-01-13" in check.detail
     assert [r.signal_at for r in check.recorded] == [SECOND, fourth]
+    assert [row[2] for row in work.rows("forward_record")] == [SECOND, fourth]
+    assert (check.held_from, check.held_to) == (THIRD, THIRD)
+    assert work.rows("forward_checks")[0][7:9] == (THIRD, THIRD)
+
+    fifth = fourth + timedelta(weeks=1)
+    daily = bitcoin_daily(SECOND - timedelta(days=6), fifth, omit=missing).filter(
+        ~pl.col("label_date").is_in([date(2027, 1, 6), date(2027, 1, 27)])
+    )
+    frame = pl.concat([bars([SECOND, THIRD, fourth, fifth], [110.0] * 4), daily])
+    fetched = fifth + timedelta(minutes=25)
+    snapshot(work, "S2", frame, [(BITSTAMP, fetched)])
+    (check,) = work.check(fetched)
+    assert check.status == "waiting" and check.detail
+    assert "2027-01-06" not in check.detail  # SECOND was already recorded.
+    assert "2027-01-13" in check.detail and "2027-01-27" in check.detail
+    assert (check.held_from, check.held_to) == (THIRD, fifth)
+    assert work.rows("forward_checks")[-1][7:9] == (THIRD, fifth)
     assert [row[2] for row in work.rows("forward_record")] == [SECOND, fourth]
 
 
