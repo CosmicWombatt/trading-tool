@@ -1,6 +1,6 @@
 # Trading Tool — Product Requirements
 
-Status: v0.3.10, 2026-12-30 (Phase 3.2 chart and scenario rules in §8; Phase 3.1 evidence thresholds in §8; Phase 3 split into milestones, method definitions in §8; Phase 2.4 verdict rules in §8; Phase 2.3 comparator rules in §8; Phase 2.2 simulator rules in §8; Phase 2.1 holdout rules in §8; Phase 2 split into milestones; Phase 1b.2 timing rules in §8; Phase 1b split into milestones; v0.3 revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
+Status: v0.3.11, 2026-12-31 (Phase 3.2 criteria met; Phase 3.2 chart and scenario rules in §8; Phase 3.1 evidence thresholds in §8; Phase 3 split into milestones, method definitions in §8; Phase 2.4 verdict rules in §8; Phase 2.3 comparator rules in §8; Phase 2.2 simulator rules in §8; Phase 2.1 holdout rules in §8; Phase 2 split into milestones; Phase 1b.2 timing rules in §8; Phase 1b split into milestones; v0.3 revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
 
 ## 1. Purpose
 
@@ -240,9 +240,9 @@ Phase 3 is delivered as three milestones, each its own branch and pull request. 
 
 **3.2. Charts and scenarios.** Signal overlays and time windows on the chart (FR-C1, FR-C2), scenarios started from a signal with its levels filled in, and `tt scenarios resolve` (FR-C4). Done when:
 
-- [ ] Each example has a saved chart setup that replays the same way every time.
-- [ ] `tt scenarios resolve` marks open scenarios as target hit, invalidated or expired, and records the resolving bar and snapshot; practice scenarios are left alone.
-- [ ] Signal markers dated 2022–2025 are hidden until the signal's family is confirmed, with a test.
+- [x] Each example has a saved chart setup that replays the same way every time.
+- [x] `tt scenarios resolve` marks open scenarios as target hit, invalidated or expired, and records the resolving bar and snapshot; practice scenarios are left alone.
+- [x] Signal markers dated 2022–2025 are hidden until the signal's family is confirmed, with a test.
 
 **3.3. Minimal dashboard and owner review.** One page with the three methods, their verdicts, scenarios and data age (FR-M1, FR-M2). Done when:
 
