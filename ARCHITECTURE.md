@@ -529,7 +529,7 @@ Code: `src/tt/alerts/` (`record.py`, `rules.py`, `ntfy.py`), `src/tt/report/week
 
 **Daily run.** `tt daily` runs the data update, `scenarios resolve`, `alerts check`, and the weekly report when the last complete week has none. Each step runs even if an earlier one failed. Output goes to the screen and to `data/logs/daily-<UTC date>.log`, and the exit code is 1 if any step failed.
 
-**Refused downloads.** When a Dukascopy download fails after its retries, the other Dukascopy series are skipped for the rest of that update, and later updates skip the source until 72 hours after its last failed attempt in the manifest. A skip prints the time it will be tried again and writes no manifest row, so the last error stays the latest entry and the series is still shown as failing. This lives in `data_update.py`, outside the curation code version (§4.6).
+**Refused downloads.** A Dukascopy download is refused when it ends, after its retries, in HTTP 429, any 5xx or a transport failure. The other Dukascopy series are then skipped for the rest of that update, and later updates skip the source until 72 hours after the refusal, unless a Dukascopy download has succeeded since. A skip prints the time it will be tried again. It writes an error row (`Skipped: ...`) only when the series' latest manifest row is not already an error, so a skipped series always shows as failing; skip rows never extend the pause. This lives in `data_update.py`, outside the curation code version (§4.6).
 
 ## 9. Operation on the owner's computer
 
