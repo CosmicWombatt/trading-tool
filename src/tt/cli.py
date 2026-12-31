@@ -17,9 +17,11 @@ import duckdb
 import typer
 
 from tt.access import DataAccess, load_holdout_settings
+from tt.alerts import ntfy, record, rules
 from tt.chartbook.resolve import resolve_scenarios
 from tt.chartbook.scenarios import ScenarioStore
-from tt.config import load_config
+from tt.config import load_config, load_secrets
+from tt.daily import run_daily
 from tt.data_update import fetch_all
 from tt.paths import find_repo_root
 from tt.registry import Registry
@@ -36,6 +38,8 @@ from tt.registry.runs import (
     replay,
 )
 from tt.registry.verdicts import write_dev_verdicts
+from tt.report.weekly import write_weekly
+from tt.setup import run_setup
 from tt.sources.http import HttpClient, redact_error
 from tt.store import snapshot
 from tt.validate.deflated import deflated_sharpe
@@ -52,6 +56,10 @@ dev = typer.Typer(help="Run hypothesis families on development data.")
 app.add_typer(dev, name="dev")
 scenarios = typer.Typer(help="Manage saved chart scenarios.")
 app.add_typer(scenarios, name="scenarios")
+alerts = typer.Typer(help="Record forward signals and send phone alerts.")
+app.add_typer(alerts, name="alerts")
+report = typer.Typer(help="Write market monitoring reports.")
+app.add_typer(report, name="report")
 
 
 def _show_version(requested: bool) -> None:
@@ -542,6 +550,67 @@ def check() -> None:
         raise typer.Exit(1)
 
 
+@alerts.command("check")
+def alerts_check() -> None:
+    """Update the forward record and send any due alerts."""
+    root = _repo_root()
+    data_root = root / "data"
+    topic = load_secrets(root).ntfy_topic
+    try:
+        results = rules.check_alerts(
+            Registry(data_root / "tt.duckdb"), root, data_root, load_config(root), now, topic
+        )
+    except record.DirtyTreeError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from None
+    except duckdb.Error as error:
+        typer.echo(f"Could not check alerts ({type(error).__name__})", err=True)
+        raise typer.Exit(1) from None
+
+    if not results:
+        typer.echo("No locked families, so nothing to record.")
+    for result in results:
+        forward = result.forward
+        detail = f" ({' '.join(forward.detail.splitlines())})" if forward.detail else ""
+        typer.echo(
+            f"{forward.family_id}/{forward.variant_id} recorded {forward.n_recorded}, "
+            f"{forward.status}{detail}, alert {result.delivery}"
+        )
+    if any(result.failed for result in results):
+        raise typer.Exit(1)
+
+
+@alerts.command("test")
+def alerts_test() -> None:
+    """Send one fixed test notification."""
+    topic = load_secrets(_repo_root()).ntfy_topic
+    if topic is None:
+        typer.echo(rules.MISSING_TOPIC, err=True)
+        raise typer.Exit(1)
+    try:
+        ntfy.send(topic, "Trading Tool", "Trading Tool test alert")
+    except ntfy.NtfyError as error:
+        outcome = "failed" if error.certain else "delivery is unconfirmed"
+        typer.echo(f"Test alert {outcome} ({error})", err=True)
+        raise typer.Exit(1) from None
+    typer.echo("Test alert sent")
+
+
+@report.callback()
+def _reports() -> None:
+    """Write market monitoring reports."""
+
+
+@report.command()
+def weekly() -> None:
+    """Write a Markdown report for the last complete UTC week."""
+    _weekly(_repo_root())
+
+
+def _weekly(root: Path, week_as_of: datetime | None = None) -> None:
+    typer.echo(write_weekly(root, load_config(root), now(), week_as_of=week_as_of))
+
+
 @scenarios.command()
 def resolve() -> None:
     """Resolve open branches using the current live snapshot."""
@@ -567,6 +636,24 @@ def resolve() -> None:
             f"Results shown above are saved. ({error})"
         )
         raise typer.Exit(1) from error
+
+
+@app.command()
+def daily() -> None:
+    """Update data, resolve scenarios, check alerts and rewrite the weekly report."""
+    root = _repo_root()
+    try:
+        code = run_daily(root, now, update, resolve, alerts_check, partial(_weekly, root))
+    except OSError as error:
+        typer.echo(f"Could not log the daily run ({type(error).__name__}).", err=True)
+        raise typer.Exit(1) from None
+    raise typer.Exit(code)
+
+
+@app.command()
+def setup() -> None:
+    """Check prerequisites and print the Windows Task Scheduler command."""
+    raise typer.Exit(run_setup(_repo_root(), now()))
 
 
 @app.command()

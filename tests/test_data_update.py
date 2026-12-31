@@ -17,14 +17,20 @@ from test_cli_data import (
 from worldbank_fixture import HOSTS, MONTHS, PAGE, WORKBOOK, pink_sheet, worldbank_response
 
 from tt.config import load_config
+from tt.data_update import FetchOutcome
+from tt.data_update import fetch_all as fetch_configured_series
 from tt.sources.http import HttpClient
 from tt.store.manifest import Manifest
 from tt.store.raw import RawStore
+from tt.store.snapshot import status
 
 RECORDED_HOSTS = {FRED_HOST, CFTC_HOST, COINMETRICS_HOST, YAHOO_HOST, DUKASCOPY_HOST, *HOSTS}
 BTC_SERIES = ("BTC.spot.bitstamp", "BTC.spot.coinbase")
 STORED_BAR = 1795910400  # 2026-11-29 00:00 UTC
 HANDCHECKED = Path(__file__).parent / "fixtures/handchecked"
+DUKASCOPY_SERIES = ("XAU.spot.dukascopy", "XAG.spot.dukascopy")
+REFUSAL_TIME = datetime(2026, 12, 31, 0, 30, tzinfo=UTC)
+RETRY_TIME = REFUSAL_TIME + timedelta(hours=72)
 
 
 def test_fetch_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -393,3 +399,205 @@ def test_dukascopy_keeps_payloads_before_later_failure(tmp_path: Path, bad_body:
     (failure,) = [row for row in rows if row.status == "error"]
     assert failure.request_url_redacted == failed_url
     assert failure.error == outcome.error
+
+
+class DukascopyUpdate:
+    def __init__(self, data_root: Path) -> None:
+        self.repo = Path(__file__).parents[1]
+        config = load_config(self.repo)
+        self.config = replace(
+            config,
+            instruments={
+                key: replace(instrument, history_start=date(2026, 12, 29))
+                if key in {"XAU", "XAG"}
+                else instrument
+                for key, instrument in config.instruments.items()
+            },
+        )
+        self.data_root = data_root
+        self.manifest = Manifest(data_root / "tt.duckdb")
+        self.now = REFUSAL_TIME
+        self.failures: dict[str, int | str] = {}
+        self.requests: list[httpx.Request] = []
+        self.messages: list[str] = []
+        self.skip_clock: datetime | None = None
+
+    def respond(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.url.host == DUKASCOPY_HOST:
+            symbol = request.url.path.split("/")[2]
+            problem = self.failures.get(symbol)
+            if problem == "timeout":
+                raise httpx.ConnectTimeout("mock timeout", request=request)
+            if problem == "invalid":
+                return httpx.Response(200, content=b"invalid LZMA")
+            return httpx.Response(problem if isinstance(problem, int) else 200, content=b"")
+        if request.url.host == "api.exchange.coinbase.com" and "coinbase" in self.failures:
+            return httpx.Response(429)
+        return recorded_response(request)
+
+    def progress(self, message: str) -> None:
+        self.messages.append(message)
+        if self.skip_clock is not None and message.endswith(
+            f"{DUKASCOPY_SERIES[1]} from dukascopy"
+        ):
+            self.now = self.skip_clock
+
+    def update(self) -> dict[str, FetchOutcome]:
+        self.requests.clear()
+        self.messages.clear()
+        outcomes = fetch_configured_series(
+            self.repo,
+            self.data_root,
+            self.config,
+            lambda _: HttpClient(httpx.MockTransport(self.respond), sleep=lambda _: None),
+            lambda: self.now,
+            self.progress,
+        )
+        assert [item.series_id for item in outcomes] == [
+            *(series_id for item in self.config.instruments.values() for series_id in item.series),
+            *sorted(self.config.observations),
+        ]
+        return {item.series_id: item for item in outcomes}
+
+    def symbols(self) -> list[str]:
+        return [
+            request.url.path.split("/")[2]
+            for request in self.requests
+            if request.url.host == DUKASCOPY_HOST
+        ]
+
+    def record_success(self, series_id: str, fetched_at: datetime) -> None:
+        raw_file = RawStore(self.data_root).write(
+            "dukascopy", series_id, fetched_at, b"", "XAGUSD.2026-12-29.min.bi5"
+        )
+        self.manifest.record_ok(raw_file, "dukascopy", series_id, f"https://{DUKASCOPY_HOST}")
+
+
+@pytest.fixture
+def dukascopy_update(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DukascopyUpdate:
+    monkeypatch.setenv("FRED_API_KEY", "test-fred-key")
+    return DukascopyUpdate(tmp_path / "data")
+
+
+@pytest.mark.parametrize("problem", [429, 503, "timeout"])
+def test_dukascopy_refusal_skips_the_next_series(
+    dukascopy_update: DukascopyUpdate, problem: int | str
+) -> None:
+    update = dukascopy_update
+    gold, silver = DUKASCOPY_SERIES
+    update.record_success(silver, REFUSAL_TIME - timedelta(days=1))
+    update.failures = dict.fromkeys(("XAUUSD", "XAGUSD"), problem)
+
+    outcomes = update.update()
+
+    assert update.symbols() == ["XAUUSD"] * 4
+    assert all(not outcomes[series_id].ok for series_id in DUKASCOPY_SERIES)
+    assert all(item.ok for key, item in outcomes.items() if key not in DUKASCOPY_SERIES)
+    assert {request.url.host for request in update.requests} == {
+        *RECORDED_HOSTS,
+        "www.bitstamp.net",
+        "api.exchange.coinbase.com",
+    }
+    previous, skipped = update.manifest.rows(series_id=silver)
+    assert previous.status == "ok"
+    assert skipped.status == "error"
+    assert skipped.error and skipped.error.startswith("Skipped:")
+    assert set(status(update.data_root, update.now, 48).failed_series) == {gold, silver}
+    assert any(silver in line and RETRY_TIME.isoformat() in line for line in update.messages)
+
+    update.failures.clear()
+    refusal, *_ = update.manifest.rows(series_id=gold)
+    assert refusal.fetched_at == REFUSAL_TIME
+    update.now = RETRY_TIME - timedelta(minutes=1)
+    rows = update.manifest.rows(source="dukascopy")
+    outcomes = update.update()
+    assert update.symbols() == []
+    assert update.manifest.rows(source="dukascopy") == rows
+    for series_id in DUKASCOPY_SERIES:
+        outcome = outcomes[series_id]
+        assert not outcome.ok
+        assert outcome.error and "2027-01-03T00:30:00+00:00" in outcome.error
+
+    update.now = RETRY_TIME
+    outcomes = update.update()
+    assert update.symbols()[0] == "XAUUSD"
+    assert set(update.symbols()) == {"XAUUSD", "XAGUSD"}
+    assert all(outcomes[series_id].ok for series_id in DUKASCOPY_SERIES)
+    assert status(update.data_root, update.now, 48).failed_series == []
+
+
+def test_later_skip_row_does_not_extend_dukascopy_pause(dukascopy_update: DukascopyUpdate) -> None:
+    update = dukascopy_update
+    update.failures = {"XAUUSD": 429}
+    update.skip_clock = REFUSAL_TIME + timedelta(minutes=5)
+    update.update()
+    (skipped,) = update.manifest.rows(series_id=DUKASCOPY_SERIES[1])
+    assert skipped.error and skipped.error.startswith("Skipped:")
+    assert skipped.fetched_at == update.skip_clock
+
+    update.failures.clear()
+    update.skip_clock = None
+    update.now = RETRY_TIME
+    outcomes = update.update()
+    assert set(update.symbols()) == {"XAUUSD", "XAGUSD"}
+    assert all(outcomes[series_id].ok for series_id in DUKASCOPY_SERIES)
+
+
+def test_silver_refusal_skips_previously_successful_gold(dukascopy_update: DukascopyUpdate) -> None:
+    update = dukascopy_update
+    gold, silver = DUKASCOPY_SERIES
+    update.failures = {"XAGUSD": 429}
+    outcomes = update.update()
+    assert outcomes[gold].ok and not outcomes[silver].ok
+    gold_rows = update.manifest.rows(series_id=gold)
+    silver_rows = update.manifest.rows(series_id=silver)
+
+    update.now += timedelta(hours=1)
+    outcomes = update.update()
+    assert update.symbols() == []
+    assert all(not outcomes[series_id].ok for series_id in DUKASCOPY_SERIES)
+    *previous, skipped = update.manifest.rows(series_id=gold)
+    assert previous == gold_rows
+    assert skipped.error and skipped.error.startswith("Skipped:")
+    assert update.manifest.rows(series_id=silver) == silver_rows
+    assert set(status(update.data_root, update.now, 48).failed_series) == {gold, silver}
+
+
+@pytest.mark.parametrize("problem", [404, "invalid"])
+def test_other_dukascopy_errors_do_not_pause(
+    dukascopy_update: DukascopyUpdate, problem: int | str
+) -> None:
+    update = dukascopy_update
+    update.failures = {"XAUUSD": problem}
+    gold, silver = DUKASCOPY_SERIES
+    for now in (REFUSAL_TIME, REFUSAL_TIME + timedelta(hours=1)):
+        update.now = now
+        outcomes = update.update()
+        assert update.symbols()[0] == "XAUUSD"
+        assert "XAGUSD" in update.symbols()
+        assert not outcomes[gold].ok and outcomes[silver].ok
+
+
+def test_later_dukascopy_success_cancels_pause(dukascopy_update: DukascopyUpdate) -> None:
+    update = dukascopy_update
+    update.failures = {"XAUUSD": 429, "XAGUSD": 429}
+    update.update()
+    update.record_success(DUKASCOPY_SERIES[1], REFUSAL_TIME + timedelta(minutes=30))
+    update.now += timedelta(hours=1)
+    update.failures.clear()
+
+    outcomes = update.update()
+    assert set(update.symbols()) == {"XAUUSD", "XAGUSD"}
+    assert all(outcomes[series_id].ok for series_id in DUKASCOPY_SERIES)
+
+
+def test_coinbase_refusal_does_not_pause_dukascopy(dukascopy_update: DukascopyUpdate) -> None:
+    update = dukascopy_update
+    update.failures = {"coinbase": 429}
+    for now in (REFUSAL_TIME, REFUSAL_TIME + timedelta(hours=1)):
+        update.now = now
+        outcomes = update.update()
+        assert not outcomes["BTC.spot.coinbase"].ok
+        assert set(update.symbols()) == {"XAUUSD", "XAGUSD"}
+        assert all(item.ok for key, item in outcomes.items() if key != "BTC.spot.coinbase")

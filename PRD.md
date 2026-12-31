@@ -1,6 +1,6 @@
 # Trading Tool — Product Requirements
 
-Status: v0.3.13, 2026-12-31 (Phase 3 complete; Phase 3.3 Methods page rules and owner review in §8; Phase 3.2 criteria met; Phase 3.2 chart and scenario rules in §8; Phase 3.1 evidence thresholds in §8; Phase 3 split into milestones, method definitions in §8; Phase 2.4 verdict rules in §8; Phase 2.3 comparator rules in §8; Phase 2.2 simulator rules in §8; Phase 2.1 holdout rules in §8; Phase 2 split into milestones; Phase 1b.2 timing rules in §8; Phase 1b split into milestones; v0.3 revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
+Status: v0.3.14, 2026-12-31 (Phase 4 split into milestones, alert and forward-record rules in §8; Phase 3 complete; Phase 3.3 Methods page rules and owner review in §8; Phase 3.2 criteria met; Phase 3.2 chart and scenario rules in §8; Phase 3.1 evidence thresholds in §8; Phase 3 split into milestones, method definitions in §8; Phase 2.4 verdict rules in §8; Phase 2.3 comparator rules in §8; Phase 2.2 simulator rules in §8; Phase 2.1 holdout rules in §8; Phase 2 split into milestones; Phase 1b.2 timing rules in §8; Phase 1b split into milestones; v0.3 revised after external review of v0.2). Owner: Shane. Source proposal: "Market Analysis Platform: Assessment & Proposal" (Claude Doc).
 
 ## 1. Purpose
 
@@ -98,7 +98,7 @@ Holder-cohort metrics (short- and long-term holder cost basis, cohort SOPR) are 
 
 | Playbook | Mechanical signals | Discretionary workflow (scenarios) |
 | --- | --- | --- |
-| Cowen | log regression bands, bull market support band, risk metric (approximation), dominance, cycle position | — |
+| Cowen | log regression bands, bull market support band, risk metric (approximation), BTC share of BTC + ETH (a substitute for dominance, §8), cycle position | — |
 | Check | realised price, MVRV; cohort cost bases only per §4.3 | — |
 | Severino | Bollinger Bands, Ichimoku, log MACD, TD Sequential, monthly-candle states | Elliott Wave counts: primary and alternate counts, each with invalidation level and targets |
 | Brandt | classical pattern detection, parabolic advance detection, rule-based exits | Pattern calls with invalidation |
@@ -125,8 +125,8 @@ Holder-cohort metrics (short- and long-term holder cost basis, cohort SOPR) are 
 - FR-M1. Local dashboard: chartbook, current state of supported methods per asset with evidence links, open scenarios, regime and intermarket views, data freshness.
 - FR-M2. Methods without a `supported` verdict appear only in a clearly labelled "unvalidated" view.
 - FR-M3. Weekly report summarising changes and scenario resolutions.
-- FR-M4. ntfy push alerts only for strong signals: a frozen, supported rule changes state in live mode. At most one alert per rule per day.
-- FR-M5. Live mode logs every monitored rule's state with a timestamp from registration onward, building a forward record.
+- FR-M4. ntfy push alerts only for strong signals: a locked rule, supported on the holdout or on forward data, changes state in live mode. Support in development alone never alerts. At most one alert per rule per day.
+- FR-M5. Live mode logs the state of every variant of every locked family with a timestamp, from its lock onward, building a forward record. A recorded state is never changed.
 
 ### AI assistant (Phase 5)
 
@@ -255,6 +255,43 @@ Phase 3 is delivered as three milestones, each its own branch and pull request. 
 - [ ] Hypothesis families registered for the owner's chosen questions; scorecards produced.
 - [ ] Full dashboard, weekly report and ntfy alerts working in live mode; forward record logging.
 
+Phase 4 is delivered as six milestones, each its own branch and pull request (owner, 2026-12-31). Phase 4 is done when 4.6 merges and every criterion above holds. Monitoring comes first because the forward record can only earn evidence from the day it starts.
+
+**4.1. Monitoring.** `tt setup`, `tt alerts check`, `tt alerts test`, `tt report weekly`, `tt daily`, the forward record and the daily schedule (FR-M3, FR-M4, FR-M5). Rules in §8 and ARCHITECTURE.md §8.1. Done when:
+
+- [x] Every variant of a locked family has its state recorded once per signal time after the lock; a second check on the same data adds no states, and a state that later data would change is counted, not overwritten.
+- [x] On simulated data, a rule supported at `confirm` or `forward` sends one message per state change and at most one a day. Rules that are unlocked, unsupported or supported only in dev never send one.
+- [ ] The ntfy topic appears in no URL, log, database row or message (test), and `tt alerts test` reaches the owner's phone.
+- [x] `tt report weekly` writes the report for the last complete week; every evaluation figure carries its run id, and unvalidated methods are labelled without their current state.
+- [x] `tt daily` runs the update, scenario resolution, alerts and report in order; a failed step does not stop the others and is shown in the log and the exit code.
+- [x] When Dukascopy refuses, one update makes at most one series wait for it, and later updates leave it alone for three days while still showing it as failing.
+- [ ] `tt setup` reports what is missing and prints the Windows schedule command, and the scheduled task has run once on the owner's computer.
+
+**4.2. Indicators.** One shared way to draw a method's lines, states and events, then the Cowen and Severino indicators and the MVRV line (FR-C1, FR-S1, FR-S2, FR-S3). Done when:
+
+- [ ] Each indicator has hand-worked examples and passes the look-ahead test, and its values on 2022–2025 bars are hidden, with a test.
+- [ ] The three Phase 3 methods draw, start scenarios and replay exactly as before.
+
+**4.3. Levels and ratios.** DonAlt swing points, zones and market structure; Northstar ratios and Fibonacci levels. Done when:
+
+- [ ] Each signal and detector has hand-worked examples, passes the look-ahead test, and draws on BTC, GLD and SLV where it applies.
+
+**4.4. Patterns and discretionary calls.** Brandt pattern and parabolic detectors and rule-based exits; points and trendlines drawn on the page (FR-C2); Elliott Wave counts; promoting scenarios and scoring them as a forward record (FR-C6). Done when:
+
+- [ ] The pattern detector is tuned once on a pre-2022 sample the owner has reviewed, then frozen (FR-S4).
+- [ ] A wave count with a primary and an alternate, each with an invalidation and a target, saves, replays and resolves.
+- [ ] Saved scenarios of one kind are scored together, and too few give `insufficient_evidence`.
+
+**4.5. Questions and scorecards.** Family files for the owner's chosen questions, dev runs and a scorecard per playbook (FR-V9). Done when:
+
+- [ ] The questions, thresholds and case counts are approved by the owner before any result is seen.
+- [ ] The synthetic suite with the real signals stays within the 7% limit of ARCHITECTURE.md §10.
+- [ ] Every variant has a dev verdict and every run replays to the same result.
+
+**4.6. Full dashboard.** Overview, Evidence, Intermarket and Macro, and Unvalidated pages (FR-M1, FR-M2). Done when:
+
+- [ ] Every item in FR-M1 and FR-M2 is shown, and the owner has worked through it and confirms it fits.
+
 ### Phase 5 — AI assistant
 
 - [ ] MCP server works from Claude Code in WSL or the Claude desktop app.
@@ -349,6 +386,24 @@ Each addition starts from a stated question and goes through the same validation
   - The page does not show what an unvalidated method says today. Its signals stay on the chart, labelled. The current state of supported methods (FR-M1) comes in Phase 4, because none is supported yet.
   - Data age is shown twice: for the whole snapshot, by the existing stale rule, and for each method's own data. A failed gold or silver download makes the snapshot stale without affecting the BTC methods, and the page has to make that difference visible.
 - Phase 3 owner review (owner, 2026-12-31): the workflow fits. No family is confirmed, because development supports none of the five variants. F0001, F0002 and F0003 stay unlocked and none has used the 2022–2025 holdout.
+- Phase 4 decisions (owner, 2026-12-31; rules in ARCHITECTURE.md §8.1):
+  - Only rules supported on the holdout or on forward data can alert. Dev support is weaker, because that is the data the methods were developed on. The latest verdict at the most advanced stage decides, so a rule that dev supported and the holdout did not is silent. No rule is supported yet, so there will be no alerts at first.
+  - F0001, F0002 and F0003 are locked once 4.1 is merged. This freezes their definitions so forward evidence can count, and does not use the holdout.
+  - New indicators are hidden on 2022–2025 bars until a family that uses them is confirmed, like the Phase 3 methods. The cost is a gap in lines such as Bollinger Bands over those years.
+  - Total crypto market cap has no known free source, so Cowen's dominance is replaced by a separately named BTC share of BTC + ETH, from Coin Metrics market caps (ETH from 2015-08-08). MVRV above 1 is the same condition as price above realised price, which F0001 tests, so MVRV is a chart line and not a new question.
+  - Gold and silver methods use GLD and SLV while the Dukascopy history is incomplete.
+  - Log regression bands are drawn only. Testing them needs parameters fitted by walk-forward (ARCHITECTURE.md §7.6), which is connected only if the owner chooses that question.
+  - Proposed questions for 4.5, one variant each, to be approved then: BTC above the bull market support band; TD Sequential weekly setups on BTC; log MACD on BTC; higher highs and higher lows on GLD; a falling gold/silver ratio for SLV; pattern breakouts on GLD; Brandt-style exits on GLD. With the 5 variants already tested, a lone real effect would need a p-value of about 0.008 to pass.
+- Monitoring rules (Phase 4.1; Claude, 2026-12-31, the owner may revisit):
+  - A state is recorded only when every input was downloaded at or after the signal time and holds the data due by then (daily bars of the last 7 days, or 35 for a monthly signal, and the newest on-chain day), because a recorded state is final and must not rest on data that had not arrived. A gap that is never filled leaves that one signal time out of the record. An older gap does not hold a state back; if filling it would change a recorded state, the check counts it. Until then the rule waits and the check says so.
+  - Nothing is recorded or sent from uncommitted code. The next clean check catches up, and each state keeps both its signal time and the time it was recorded.
+  - "One alert a day" counts UTC days. A change held back by that limit is sent the next day if it still holds.
+  - The daily run is at 00:30 UTC (10:30 in Brisbane), after the BTC day and week close. If the computer is off, Windows runs it when it is next on.
+  - `tt daily` is one command for the schedule, because chaining commands with `&&` would let one failure stop the rest. Failures are shown in its log and the report, never pushed to the phone (FR-M4).
+  - If it is unclear whether a message arrived, nothing more is sent for that rule that day; it may be repeated the next day.
+  - Open point: any change in a strategy's weight counts as a change of state, however small. A minimum change is set before the first strategy family is locked.
+  - Forward verdicts are not computed in 4.1: there is nothing to score yet. Scoring scenarios comes in 4.4; scoring the other claim types waits until a locked rule has enough forward cases to meet its minimum.
+  - Known limit: Dukascopy still refused on 2026-12-30 after a three-week gap, so pausing keeps the daily update fast but may not complete the metals history.
 - Phase order and Phase 2 split (owner, 2026-12-09): Phase 1c is built before Phase 2. Phase 2 is split into milestones 2.1–2.4 (§7).
 - Resolved 2026-11-29: development and running happen locally on Windows, in WSL (Ubuntu) via VS Code; Codex and Claude Code run there.
 - Chartbook as-of time (Phase 1c, owner 2026-12-09): every scenario stores a chart as-of time, the moment the chart is cut off at. It defaults to the latest bar; the owner may choose a past date to study history. The chart and replay show only bars published by then (`available_at` at or before the as-of time), so an unfinished bar never shows its final close. As-of times inside the holdout (2022-01-01 to 2025-12-31) are refused, so no scenario is drawn on holdout data; replay of an earlier scenario may step into the holdout for viewing, and scoring rules for that come in Phases 2 and 3.

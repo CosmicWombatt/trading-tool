@@ -92,10 +92,38 @@ _SCHEMA = """
     );
     DROP TABLE IF EXISTS confirm_verdict_batches;
     CREATE TABLE IF NOT EXISTS forward_record (
-        rule VARCHAR NOT NULL,
+        family_id VARCHAR NOT NULL,
+        variant_id VARCHAR NOT NULL,
+        signal_at TIMESTAMPTZ NOT NULL,
+        state JSON NOT NULL,
         recorded_at TIMESTAMPTZ NOT NULL,
-        state VARCHAR NOT NULL,
-        snapshot_id VARCHAR NOT NULL
+        snapshot_id VARCHAR NOT NULL,
+        git_commit VARCHAR NOT NULL,
+        PRIMARY KEY (family_id, variant_id, signal_at)
+    );
+    CREATE TABLE IF NOT EXISTS forward_checks (
+        family_id VARCHAR NOT NULL,
+        variant_id VARCHAR NOT NULL,
+        checked_at TIMESTAMPTZ NOT NULL,
+        snapshot_id VARCHAR,
+        status VARCHAR NOT NULL CHECK (status IN ('ok', 'waiting', 'error')),
+        detail VARCHAR,
+        complete_through TIMESTAMPTZ,
+        held_from TIMESTAMPTZ,
+        held_to TIMESTAMPTZ,
+        n_recorded INTEGER NOT NULL,
+        n_changed INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS alerts (
+        family_id VARCHAR NOT NULL,
+        variant_id VARCHAR NOT NULL,
+        day DATE NOT NULL,
+        signal_at TIMESTAMPTZ NOT NULL,
+        state JSON NOT NULL,
+        status VARCHAR NOT NULL CHECK (status IN ('sending', 'sent', 'failed')),
+        created_at TIMESTAMPTZ NOT NULL,
+        sent_at TIMESTAMPTZ,
+        PRIMARY KEY (family_id, variant_id, day)
     );
     CREATE TABLE IF NOT EXISTS holdout_events (
         family_id VARCHAR PRIMARY KEY,
@@ -116,12 +144,25 @@ def _connect(db_path: Path, *, read_only: bool = False) -> duckdb.DuckDBPyConnec
     return duckdb.connect(str(db_path), read_only=read_only)
 
 
+def _migrate_forward_record(connection: duckdb.DuckDBPyConnection) -> None:
+    columns = connection.execute(
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_catalog = current_database() AND table_schema = current_schema() "
+        "AND table_name = 'forward_record'"
+    ).fetchall()
+    if {name for (name,) in columns} == {"rule", "recorded_at", "state", "snapshot_id"}:
+        if connection.execute("SELECT 1 FROM forward_record LIMIT 1").fetchone() is not None:
+            raise ValueError("The legacy forward_record table contains rows and cannot be replaced")
+        connection.execute("DROP TABLE forward_record")
+
+
 class Registry:
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
         db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as connection:
             connection.begin()
+            _migrate_forward_record(connection)
             connection.execute(_SCHEMA)
             connection.commit()
 

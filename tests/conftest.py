@@ -14,9 +14,10 @@ from tt.store.curate import BARS_SCHEMA, OBSERVATIONS_SCHEMA
 
 
 @pytest.fixture(autouse=True)
-def unset_fred_key(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+def unset_credentials(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     if request.node.get_closest_marker("live") is None:
         monkeypatch.delenv("FRED_API_KEY", raising=False)
+        monkeypatch.delenv("NTFY_TOPIC", raising=False)
 
 
 @pytest.fixture(autouse=True)

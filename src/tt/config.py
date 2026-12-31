@@ -187,6 +187,7 @@ class Secret:
 @dataclass(frozen=True)
 class Secrets:
     fred_api_key: Secret | None
+    ntfy_topic: Secret | None = None
 
 
 class _ConfigLoader(yaml.SafeLoader):
@@ -770,8 +771,11 @@ def _dotenv_value(path: Path, key: str) -> str | None:
 
 def load_secrets(root: Path) -> Secrets:
     """Read credentials with process environment taking precedence."""
-    key = "FRED_API_KEY"
-    value = os.environ.get(key)
-    if value is None:
-        value = _dotenv_value(root / ".env", key)
-    return Secrets(fred_api_key=Secret(value) if value else None)
+
+    def credential(key: str) -> Secret | None:
+        value = os.environ.get(key)
+        if value is None:
+            value = _dotenv_value(root / ".env", key)
+        return Secret(value) if value else None
+
+    return Secrets(fred_api_key=credential("FRED_API_KEY"), ntfy_topic=credential("NTFY_TOPIC"))
